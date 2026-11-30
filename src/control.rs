@@ -40,8 +40,9 @@ const DATA_SEGMENT_START: u64 = 0x2000_0000_0000_0000;
 /// mix. Measured on the release build against checksmix 0.9.1 in Chrome,
 /// 1,000,000-instruction chunks blocked the page for up to ~600 ms on a
 /// `SUB`/`PBP` loop and ~1,000 ms on a loop storing to sequential
-/// addresses. 100,000 brings the worst of those near ~100 ms of Interrupt
-/// latency; the page stays responsive while a long run continues.
+/// addresses. Scaled linearly, 100,000 bounds the worst of those near
+/// ~100 ms of Interrupt latency; that figure is an estimate, not measured
+/// at 100,000, and each chunk also pays the browser's yield.
 ///
 /// checksmix holds guest memory in 8 KiB pages, so a chunk that stores to a
 /// fresh page on every instruction can allocate up to `CHUNK_BUDGET` x
@@ -633,17 +634,18 @@ impl Control {
                 if self.reached_target(&target) {
                     return StepOutcome::Advanced;
                 }
-                // The statement's own run tested no breakpoint, so the PC it
-                // leaves is checked here; a resumed chunk starts where the
-                // last one's condition already looked.
-                if self.resolved_breakpoints.contains(&self.get_pc()) {
-                    return StepOutcome::Breakpoint(self.get_pc());
-                }
                 self.running = true;
                 self.next_target = Some(target.clone());
                 target
             }
         };
+        // `run_until` tests its condition only after an instruction, so the
+        // PC a chunk starts on is checked here: after a fresh Next, the PC
+        // its statement left; on a resumed one, a breakpoint set while the
+        // Next was in flight. Run honours the latter the same way.
+        if self.resolved_breakpoints.contains(&self.get_pc()) {
+            return self.end_with(StepOutcome::Breakpoint(self.get_pc()));
+        }
 
         let (breakpoints, assembler, loaded) = (
             &self.resolved_breakpoints,
@@ -882,9 +884,14 @@ mod tests {
         let expected_addr = expect_addr(LOOP_MMS, "loop.mms", 2);
         assert_eq!(control.get_pc(), expected_addr, "fixture assumption");
 
+        control.start_run();
         let outcome = control.run_chunk(1_000);
 
         assert_eq!(outcome, StepOutcome::Breakpoint(expected_addr));
+        assert!(
+            !control.is_running(),
+            "an entry breakpoint stop ends the run"
+        );
         // SETL $1,5 must not have executed: deleting the entry check would
         // run straight through it and stop only at the next mapped
         // breakpoint check, one instruction later than the user set.
@@ -1431,6 +1438,19 @@ mod tests {
 
         control.end_in_flight();
         assert!(!control.is_running());
+    }
+
+    #[test]
+    fn next_stops_at_a_breakpoint_set_while_it_is_in_flight() {
+        let mut control = Control::new(CALL_WAIT_MMS, "wait.mms").expect("assembles");
+        control.step(); // land on the PUSHJ call site (line 3)
+        assert_eq!(control.next_chunk(1), StepOutcome::BudgetExhausted);
+        assert_eq!(control.current_line(), Some(6), "paused on WaitLoop");
+
+        assert!(control.toggle_breakpoint(6));
+        let pc = control.machine().get_pc();
+        assert_eq!(control.next_chunk(1), StepOutcome::Breakpoint(pc));
+        assert!(!control.is_running(), "the breakpoint ends the Next");
     }
 
     #[test]
