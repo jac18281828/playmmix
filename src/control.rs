@@ -36,20 +36,17 @@ const DATA_SEGMENT_START: u64 = 0x2000_0000_0000_0000;
 /// chunk boundary. Not a throughput knob.
 ///
 /// Chunk wall-clock cost depends on opcode mix and memory-access pattern,
-/// not just instruction count, so this is tuned to the heaviest reproduced
-/// mix, not the cheapest. Tuned against checksmix 0.5.0 under
-/// `wasm32-unknown-unknown` at `opt-level = 'z'` (the release profile
-/// playmmix builds) on V8 (Node; the same wasm engine Chrome embeds),
-/// running 3,000,000 instructions of each mix: a tight `ADDU`/`JMP` loop
-/// ~268 ms; a mix that touches memory (`STOU`/`LDOU`/`MULU`/`DIVU`) ~508 ms;
-/// a loop that keeps writing to fresh addresses ~735 ms, the slowest mix
-/// measured. Scaling to 1,000,000 put that case near ~245 ms of Interrupt
-/// latency. checksmix 0.9.0 executes faster, so these are upper bounds.
+/// not just instruction count, so this is sized to the heaviest measured
+/// mix. Measured on the release build against checksmix 0.9.1 in Chrome,
+/// 1,000,000-instruction chunks blocked the page for up to ~600 ms on a
+/// `SUB`/`PBP` loop and ~1,000 ms on a loop storing to sequential
+/// addresses. 100,000 brings the worst of those near ~100 ms of Interrupt
+/// latency; the page stays responsive while a long run continues.
 ///
-/// Since 0.9.0 checksmix holds guest memory in 8 KiB pages, so a chunk that
-/// stores to a fresh page on every instruction can allocate up to
-/// `CHUNK_BUDGET` x 8 KiB before Interrupt can take effect.
-pub const CHUNK_BUDGET: usize = 1_000_000;
+/// checksmix holds guest memory in 8 KiB pages, so a chunk that stores to a
+/// fresh page on every instruction can allocate up to `CHUNK_BUDGET` x
+/// 8 KiB before Interrupt can take effect.
+pub const CHUNK_BUDGET: usize = 100_000;
 
 /// Why [`Control::step`], [`Control::next_chunk`], [`Control::run_chunk`],
 /// or [`Control::continue_chunk`] stopped. Close to [`checksmix::Stop`] but
