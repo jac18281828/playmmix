@@ -4,8 +4,9 @@
 //! [`Control`] is the plain, host-testable core (`AGENTS.md`'s rule that
 //! logic not needing browser APIs stays plain): it owns the loaded [`MMix`]
 //! and its [`MMixAssembler`] across steps, the breakpoint line set, and
-//! whether a run is in flight. No Yew, no browser API, no timers -- `cargo
-//! test` drives it directly. The chunked run loop itself lives in
+//! whether a run is in flight. No Yew and no timers -- `cargo test` drives
+//! it directly; its one browser call, the chunk clock (`browser_clock`), is
+//! read only on the wasm target. The chunked run loop itself lives in
 //! `main.rs`'s `App`, which is what holds the machine across renders (see
 //! that module) and therefore what decides when to call
 //! [`Control::continue_chunk`] or [`Control::next_chunk`] for a Continue's
@@ -49,6 +50,30 @@ const DATA_SEGMENT_START: u64 = 0x2000_0000_0000_0000;
 /// 8 KiB before Interrupt can take effect.
 pub const CHUNK_BUDGET: usize = 100_000;
 
+/// Milliseconds a chunk may run before it yields, whatever is left of its
+/// instruction budget: the clock bounds Interrupt latency on a slow machine
+/// or a heavy instruction mix, where `CHUNK_BUDGET` alone would not.
+pub const CHUNK_TIME_MS: f64 = 50.0;
+
+/// Instructions a chunk executes between reads of its clock, so the read
+/// costs little against the instructions it paces.
+const CLOCK_INTERVAL: usize = 4_096;
+
+/// Milliseconds from the browser's `Date.now`, the clock every `Control`
+/// starts with. Off the wasm target it never advances, so no chunk ends on
+/// time and host tests stay hermetic; a test installs its own clock with
+/// `Control::set_clock`.
+fn browser_clock() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0.0
+    }
+}
+
 /// Why [`Control::step`], [`Control::next_chunk`], [`Control::run_chunk`],
 /// or [`Control::continue_chunk`] stopped. Close to [`checksmix::Stop`] but
 /// adds `Advanced`: the operation completed without being interrupted by a
@@ -65,8 +90,8 @@ pub enum StepOutcome {
     Halted,
     /// A resolved breakpoint address was reached.
     Breakpoint(u64),
-    /// The instruction budget ran out first; the operation is resumable by
-    /// calling the same method again.
+    /// The instruction budget or the chunk's time (`CHUNK_TIME_MS`) ran out
+    /// first; the operation is resumable by calling the same method again.
     BudgetExhausted,
 }
 
@@ -147,6 +172,9 @@ pub struct Control {
     /// degrades to a plain Step rather than misreading nothing as
     /// everything.
     loaded_text_addresses: BTreeSet<u64>,
+    /// The clock a chunk reads to end itself after `CHUNK_TIME_MS`, in
+    /// milliseconds; `browser_clock` unless a test installs another.
+    clock: fn() -> f64,
 }
 
 /// A chunked Next's target, captured once when it begins: the call depth
@@ -179,6 +207,7 @@ impl Control {
             session: false,
             output,
             loaded_text_addresses,
+            clock: browser_clock,
         })
     }
 
@@ -503,7 +532,13 @@ impl Control {
         let pre_call_depth = self.call_depth();
 
         self.session = true;
-        let head = Self::run_tracked(&mut self.mmix, &mut self.last_started_pc, 1, |_| true);
+        let head = Self::run_tracked(
+            &mut self.mmix,
+            &mut self.last_started_pc,
+            self.clock,
+            1,
+            |_| true,
+        );
         if head == Stop::Halted {
             return self.end_with(StepOutcome::Halted);
         }
@@ -513,9 +548,13 @@ impl Control {
             && self.assembler.source_loc(self.get_pc()) == head_loc.as_ref()
         {
             let assembler = &self.assembler;
-            let rest = Self::run_tracked(&mut self.mmix, &mut self.last_started_pc, 3, |m| {
-                assembler.source_loc(m.get_pc()) != head_loc.as_ref()
-            });
+            let rest = Self::run_tracked(
+                &mut self.mmix,
+                &mut self.last_started_pc,
+                self.clock,
+                3,
+                |m| assembler.source_loc(m.get_pc()) != head_loc.as_ref(),
+            );
             if rest == Stop::Halted {
                 return self.end_with(StepOutcome::Halted);
             }
@@ -528,20 +567,46 @@ impl Control {
     /// `last_started_pc` the address each instruction starts at, so that
     /// once the machine halts it names the halting instruction:
     /// `run_until` never consults `stop` after that instruction. Every run
-    /// goes through here. Takes the two fields rather than `&mut self`, so
+    /// goes through here. Takes the fields rather than `&mut self`, so
     /// `stop` may read `Control`'s other fields.
+    ///
+    /// Also ends the run once `clock` has advanced `CHUNK_TIME_MS`, read
+    /// every `CLOCK_INTERVAL` instructions, and reports that as
+    /// `Stop::BudgetExhausted`: the chunk yields and resumes like one whose
+    /// budget ran out. `stop` is asked first, so a breakpoint or a Next
+    /// target reached on the same instruction still wins.
     fn run_tracked(
         mmix: &mut MMix,
         last_started_pc: &mut u64,
+        clock: fn() -> f64,
         budget: usize,
         mut stop: impl FnMut(&MMix) -> bool,
     ) -> Stop {
         *last_started_pc = mmix.get_pc();
+        let deadline = clock() + CHUNK_TIME_MS;
+        let mut executed = 0;
+        let mut out_of_time = false;
         let (_, reason) = mmix.run_until(budget, |m| {
             *last_started_pc = m.get_pc();
-            stop(m)
+            if stop(m) {
+                return true;
+            }
+            executed += 1;
+            out_of_time = executed % CLOCK_INTERVAL == 0 && clock() >= deadline;
+            out_of_time
         });
-        reason
+        if out_of_time {
+            Stop::BudgetExhausted
+        } else {
+            reason
+        }
+    }
+
+    /// Install the clock chunks read to end themselves after
+    /// `CHUNK_TIME_MS`, in milliseconds. A reload keeps it.
+    #[cfg(test)]
+    fn set_clock(&mut self, clock: fn() -> f64) {
+        self.clock = clock;
     }
 
     /// `next_reached` over this machine and load.
@@ -582,9 +647,13 @@ impl Control {
     /// body of `run_chunk` and `continue_chunk`.
     fn run_to_breakpoint(&mut self, budget: usize) -> StepOutcome {
         let breakpoints = &self.resolved_breakpoints;
-        let stop = Self::run_tracked(&mut self.mmix, &mut self.last_started_pc, budget, |m| {
-            breakpoints.contains(&m.get_pc())
-        });
+        let stop = Self::run_tracked(
+            &mut self.mmix,
+            &mut self.last_started_pc,
+            self.clock,
+            budget,
+            |m| breakpoints.contains(&m.get_pc()),
+        );
         self.finish_chunk(stop)
     }
 
@@ -652,9 +721,13 @@ impl Control {
             &self.assembler,
             &self.loaded_text_addresses,
         );
-        let stop = Self::run_tracked(&mut self.mmix, &mut self.last_started_pc, budget, |m| {
-            next_reached(m, assembler, loaded, &target) || breakpoints.contains(&m.get_pc())
-        });
+        let stop = Self::run_tracked(
+            &mut self.mmix,
+            &mut self.last_started_pc,
+            self.clock,
+            budget,
+            |m| next_reached(m, assembler, loaded, &target) || breakpoints.contains(&m.get_pc()),
+        );
         if stop == Stop::Condition && self.reached_target(&target) {
             return self.end_with(StepOutcome::Advanced);
         }
@@ -809,6 +882,8 @@ pub fn yield_to_event_loop<F: FnOnce() + 'static>(callback: F) -> Timeout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::cell::Cell;
 
     use crate::control_bar::control_enablement;
     use crate::keys::keyboard_shortcut_for;
@@ -1451,6 +1526,90 @@ mod tests {
         let pc = control.machine().get_pc();
         assert_eq!(control.next_chunk(1), StepOutcome::Breakpoint(pc));
         assert!(!control.is_running(), "the breakpoint ends the Next");
+    }
+
+    /// A clock that advances a whole `CHUNK_TIME_MS` on every read, so a
+    /// chunk runs out of time at its first clock read.
+    fn racing_clock() -> f64 {
+        thread_local! {
+            static NOW: Cell<f64> = const { Cell::new(0.0) };
+        }
+        NOW.with(|now| {
+            let later = now.get() + CHUNK_TIME_MS;
+            now.set(later);
+            later
+        })
+    }
+
+    const COUNT_FOREVER_MMS: &str =
+        "\tLOC\t#100\nMain\tSETL\t$1,0\nLoop\tADDU\t$1,$1,1\n\tJMP\tLoop\n";
+
+    #[test]
+    fn a_chunk_yields_once_its_time_runs_out() {
+        let mut control = Control::new(COUNT_FOREVER_MMS, "forever.mms").expect("assembles");
+        control.set_clock(racing_clock);
+        control.start_run();
+
+        assert_eq!(
+            control.run_chunk(CHUNK_BUDGET),
+            StepOutcome::BudgetExhausted
+        );
+        assert!(
+            control.is_running(),
+            "a chunk out of time leaves the run in flight"
+        );
+        assert_eq!(
+            control.machine().get_register(1),
+            (CLOCK_INTERVAL / 2) as u64,
+            "the chunk ends at its first clock read, one ADDU in every two instructions"
+        );
+
+        assert_eq!(
+            control.resume_chunk(CHUNK_BUDGET),
+            StepOutcome::BudgetExhausted
+        );
+        assert_eq!(control.machine().get_register(1), CLOCK_INTERVAL as u64);
+    }
+
+    #[test]
+    fn a_breakpoint_reached_as_time_runs_out_still_stops_the_run() {
+        // Two SETLs and 2,047 SUBI/PBNZ pairs: the 4,096th instruction, the
+        // one the clock is read after, is the PBNZ that falls through to Done.
+        let source = "\tLOC\t#100\nMain\tSETL\t$1,0\n\tSETL\t$2,2047\nLoop\tSUBI\t$2,$2,1\n\tPBNZ\t$2,Loop\nDone\tTRAP\t0,Halt,0\n";
+        let mut control = Control::new(source, "edge.mms").expect("assembles");
+        control.set_clock(racing_clock);
+        assert!(control.toggle_breakpoint(6));
+        control.start_run();
+
+        let outcome = control.run_chunk(CHUNK_BUDGET);
+        assert_eq!(control.current_line(), Some(6));
+        assert_eq!(outcome, StepOutcome::Breakpoint(control.get_pc()));
+    }
+
+    #[test]
+    fn next_over_a_call_resumes_across_chunks_that_run_out_of_time() {
+        let source = "\tLOC\t#100\nMain\tPUSHJ\t$0,Spin\n\tTRAP\t0,Halt,0\nSpin\tSETL\t$2,10000\nSpinLoop\tSUBI\t$2,$2,1\n\tPBNZ\t$2,SpinLoop\n\tPOP\t0,0\n";
+        let mut control = Control::new(source, "spin.mms").expect("assembles");
+        control.set_clock(racing_clock);
+
+        assert_eq!(
+            control.next_chunk(CHUNK_BUDGET),
+            StepOutcome::BudgetExhausted
+        );
+        let mut outcome = StepOutcome::BudgetExhausted;
+        for _ in 0..10 {
+            outcome = control.resume_chunk(CHUNK_BUDGET);
+            if outcome != StepOutcome::BudgetExhausted {
+                break;
+            }
+        }
+        assert_eq!(outcome, StepOutcome::Advanced);
+        assert_eq!(
+            control.current_line(),
+            Some(3),
+            "back at the TRAP after the call"
+        );
+        assert!(!control.is_running());
     }
 
     #[test]
