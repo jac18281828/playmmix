@@ -504,8 +504,7 @@ impl Control {
         self.session = true;
         let head = Self::run_tracked(&mut self.mmix, &mut self.last_started_pc, 1, |_| true);
         if head == Stop::Halted {
-            self.halted = true;
-            return StepOutcome::Halted;
+            return self.end_with(StepOutcome::Halted);
         }
 
         if head_loc.is_some()
@@ -517,22 +516,19 @@ impl Control {
                 assembler.source_loc(m.get_pc()) != head_loc.as_ref()
             });
             if rest == Stop::Halted {
-                self.halted = true;
-                return StepOutcome::Halted;
+                return self.end_with(StepOutcome::Halted);
             }
         }
 
         StepOutcome::Advanced
     }
 
-    /// `mmix.run_until(budget, stop)`, recording in `last_started_pc` the
-    /// address each instruction starts at -- `marker_pc`'s only source of
-    /// truth while halted. `run_until` never consults `stop` after the
-    /// halting instruction, so the address the condition last saw is the
-    /// one the halting instruction started at. Every run goes through here,
-    /// so every path that can halt shares one rule for naming the
-    /// instruction that did. An associated function over the two fields,
-    /// so a caller's `stop` can borrow `Control`'s other fields beside them.
+    /// Run `mmix` as `run_until(budget, stop)` does, recording in
+    /// `last_started_pc` the address each instruction starts at, so that
+    /// once the machine halts it names the halting instruction:
+    /// `run_until` never consults `stop` after that instruction. Every run
+    /// goes through here. Takes the two fields rather than `&mut self`, so
+    /// `stop` may read `Control`'s other fields.
     fn run_tracked(
         mmix: &mut MMix,
         last_started_pc: &mut u64,
@@ -557,21 +553,25 @@ impl Control {
         )
     }
 
-    /// End a chunked Run, Continue, or Next on its `stop`, or leave it in
-    /// flight on `Stop::BudgetExhausted`. `Stop::Condition` reads as a
-    /// breakpoint: the caller has already ruled out every other condition
-    /// it gave `run_until`.
+    /// End any Run, Continue, or Next in flight with `outcome`, recording a
+    /// halt when `outcome` is one.
+    fn end_with(&mut self, outcome: StepOutcome) -> StepOutcome {
+        self.end_in_flight();
+        if outcome == StepOutcome::Halted {
+            self.halted = true;
+        }
+        outcome
+    }
+
+    /// The outcome of a chunk that stopped on `stop`: a halt or a breakpoint
+    /// ends the run; anything else leaves it in flight for the next chunk.
+    /// Callers pass `Stop::Condition` only once every condition they gave
+    /// `run_until` but the breakpoint set is ruled out. `Stop` may gain
+    /// variants, which read as `BudgetExhausted`: the run resumes.
     fn finish_chunk(&mut self, stop: Stop) -> StepOutcome {
         match stop {
-            Stop::Halted => {
-                self.end_in_flight();
-                self.halted = true;
-                StepOutcome::Halted
-            }
-            Stop::Condition => {
-                self.end_in_flight();
-                StepOutcome::Breakpoint(self.get_pc())
-            }
+            Stop::Halted => self.end_with(StepOutcome::Halted),
+            Stop::Condition => self.end_with(StepOutcome::Breakpoint(self.get_pc())),
             _ => StepOutcome::BudgetExhausted,
         }
     }
@@ -615,39 +615,36 @@ impl Control {
         if self.halted {
             return StepOutcome::Halted;
         }
-        if self.next_target.is_none() {
-            let pre_call_depth = self.call_depth();
-            let origin = self.assembler.source_loc(self.get_pc()).cloned();
-            // May execute up to 4 instructions, not necessarily 1 (see
-            // `step_instruction_group`); the target check below still
-            // correctly reflects whatever actually happened, since it reads
-            // `call_depth()` and the PC's source location fresh rather than
-            // assuming a single call.
-            if self.step_instruction_group() == StepOutcome::Halted {
-                return StepOutcome::Halted;
+        let target = match self.next_target.clone() {
+            Some(target) => target,
+            None => {
+                let target = NextTarget {
+                    depth: self.call_depth(),
+                    origin: self.assembler.source_loc(self.get_pc()).cloned(),
+                };
+                // May execute up to 4 instructions, not necessarily 1 (see
+                // `step_instruction_group`); the target check below still
+                // correctly reflects whatever actually happened, since it
+                // reads `call_depth()` and the PC's source location fresh
+                // rather than assuming a single call.
+                if self.step_instruction_group() == StepOutcome::Halted {
+                    return StepOutcome::Halted;
+                }
+                if self.reached_target(&target) {
+                    return StepOutcome::Advanced;
+                }
+                // The statement's own run tested no breakpoint, so the PC it
+                // leaves is checked here; a resumed chunk starts where the
+                // last one's condition already looked.
+                if self.resolved_breakpoints.contains(&self.get_pc()) {
+                    return StepOutcome::Breakpoint(self.get_pc());
+                }
+                self.running = true;
+                self.next_target = Some(target.clone());
+                target
             }
-            let target = NextTarget {
-                depth: pre_call_depth,
-                origin,
-            };
-            if self.reached_target(&target) {
-                return StepOutcome::Advanced;
-            }
-            self.running = true;
-            self.next_target = Some(target);
-        }
-        let Some(target) = self.next_target.clone() else {
-            return StepOutcome::Advanced;
         };
 
-        if self.reached_target(&target) {
-            self.end_in_flight();
-            return StepOutcome::Advanced;
-        }
-        if self.resolved_breakpoints.contains(&self.get_pc()) {
-            self.end_in_flight();
-            return StepOutcome::Breakpoint(self.get_pc());
-        }
         let (breakpoints, assembler, loaded) = (
             &self.resolved_breakpoints,
             &self.assembler,
@@ -657,8 +654,7 @@ impl Control {
             next_reached(m, assembler, loaded, &target) || breakpoints.contains(&m.get_pc())
         });
         if stop == Stop::Condition && self.reached_target(&target) {
-            self.end_in_flight();
-            return StepOutcome::Advanced;
+            return self.end_with(StepOutcome::Advanced);
         }
         self.finish_chunk(stop)
     }
@@ -700,8 +696,7 @@ impl Control {
         }
         self.session = true;
         if self.resolved_breakpoints.contains(&self.get_pc()) {
-            self.running = false;
-            return StepOutcome::Breakpoint(self.get_pc());
+            return self.end_with(StepOutcome::Breakpoint(self.get_pc()));
         }
         self.run_to_breakpoint(budget)
     }
@@ -781,8 +776,7 @@ fn left_loaded_image(loaded_text_addresses: &BTreeSet<u64>, pc: u64) -> bool {
 /// left the loaded image entirely (`left_loaded_image`), since nothing
 /// sensible follows a PC that ran off the program's own end. Either half
 /// alone is not enough; see `left_loaded_image`'s own doc for why the
-/// source map can't take its place. Free over its inputs so `next_chunk`'s
-/// `run_until` condition can call it while the machine is borrowed.
+/// source map can't take its place.
 fn next_reached(
     mmix: &MMix,
     assembler: &MMixAssembler,
@@ -1405,7 +1399,11 @@ mod tests {
         assert_eq!(control.step(), StepOutcome::Halted);
 
         assert!(control.is_halted());
-        assert_eq!(control.marker_pc(), 0x10C, "the TRAP word, not the group's head");
+        assert_eq!(
+            control.marker_pc(),
+            0x10C,
+            "the TRAP word, not the group's head"
+        );
         assert_eq!(control.machine().get_register(1), 3, "the INCL ran first");
     }
 
@@ -1426,7 +1424,10 @@ mod tests {
         control.step(); // start the session Continue requires
 
         assert_eq!(control.continue_chunk(1), StepOutcome::BudgetExhausted);
-        assert!(control.is_running(), "a Continue in flight reads as running");
+        assert!(
+            control.is_running(),
+            "a Continue in flight reads as running"
+        );
 
         control.end_in_flight();
         assert!(!control.is_running());
