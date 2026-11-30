@@ -14,12 +14,9 @@ pub(crate) fn repeat_until<T>(mut attempt: impl FnMut() -> Option<T>) -> T {
             return done;
         }
     }
-    panic!(
-        "no result after {MAX_ATTEMPTS} attempts: the program never halted or the run never stopped"
-    );
+    panic!("no result after {MAX_ATTEMPTS} attempts");
 }
 
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -35,7 +32,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "never halted")]
+    #[should_panic(expected = "no result after")]
     fn gives_up_after_the_attempt_limit() {
         repeat_until(|| None::<()>);
     }
