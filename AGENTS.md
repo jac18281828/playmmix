@@ -69,3 +69,22 @@ Before marking work complete, run and report:
 8. `bun run cdk:synth` — the stack must synthesize to a template.
 
 Do not mark work complete until all gates pass.
+
+## Release
+
+A tag `X.Y.Z` pushed to `origin` fires `deploy-static-site.yml`, which
+publishes the site to https://playmmix.2ad.com and cuts a GitHub release.
+
+- **Versions:** playmmix generally takes the version of the checksmix it
+  ships, so playmmix `X.Y.Z` builds on checksmix `X.Y.Z`. Either project may
+  release a fix on its own, and the numbers drift until the next aligned
+  release.
+- **R, the release commit:** the commit whose `Cargo.toml` reads `X.Y.Z`.
+  playmmix keeps no `CHANGELOG.md`; the GitHub release generates its notes.
+- **Tag:** bare `X.Y.Z`, signed and annotated, on R.
+- **S, the stage commit:** bump `Cargo.toml` to `X.Y.(Z+1)`, run
+  `cargo check` so `Cargo.lock` follows, commit both as `docs: X.Y.(Z+1)`.
+- **Land:** fast-forward `main` to S, push `main`, and push the tag only once
+  `main`'s CI is green. Never tag S.
+- **Verify:** the deploy run succeeds and the live wasm names the checksmix
+  it was built on (`checksmix-X.Y.Z` in the bundle).
