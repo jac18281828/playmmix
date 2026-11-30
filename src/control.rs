@@ -866,12 +866,14 @@ mod tests {
 
         let expected_addr = expect_addr(LOOP_MMS, "loop.mms", 3);
 
+        control.start_run();
         let outcome = control.run_chunk(1_000);
 
         // Deleting the breakpoint check from run_chunk would run this small
         // loop to completion instead, producing `Halted` here.
         assert_eq!(outcome, StepOutcome::Breakpoint(expected_addr));
         assert_eq!(control.get_pc(), expected_addr);
+        assert!(!control.is_running(), "a breakpoint stop ends the run");
     }
 
     #[test]
@@ -1370,6 +1372,63 @@ mod tests {
         // instruction itself, not yet executed.
         assert_eq!(outcome, StepOutcome::Breakpoint(callee_first_addr));
         assert_eq!(control.get_pc(), callee_first_addr);
+        assert!(!control.is_running());
+    }
+
+    #[test]
+    fn next_stops_at_a_breakpoint_deeper_inside_the_callee() {
+        let mut control = Control::new(CALL_WITH_BODY_MMS, "call.mms").expect("assembles");
+        control.step(); // land on the PUSHJ call site (line 3)
+
+        let callee_second_addr = expect_addr(CALL_WITH_BODY_MMS, "call.mms", 7);
+        assert!(control.toggle_breakpoint(7));
+
+        let outcome = control.next_chunk(CHUNK_BUDGET);
+
+        // Line 6 runs first, so only the check made after each instruction
+        // inside the callee can stop here; without it Next returns to line 4.
+        assert_eq!(outcome, StepOutcome::Breakpoint(callee_second_addr));
+        assert_eq!(control.get_pc(), callee_second_addr);
+        assert!(!control.is_running());
+    }
+
+    #[test]
+    fn step_halts_on_the_second_word_of_a_statement_group() {
+        // Line 4's OCTA is one statement of two words: `INCL $1,2`, then
+        // `TRAP 0,Halt,0`.
+        const GROUP_HALT_MMS: &str =
+            "\tLOC\t#100\nMain\tSETL\t$1,1\n\tSETL\t$2,2\n\tOCTA\t#E701000200000000\n";
+        let mut control = Control::new(GROUP_HALT_MMS, "group.mms").expect("assembles");
+
+        assert_eq!(control.step(), StepOutcome::Advanced);
+        assert_eq!(control.step(), StepOutcome::Advanced);
+        assert_eq!(control.step(), StepOutcome::Halted);
+
+        assert!(control.is_halted());
+        assert_eq!(control.marker_pc(), 0x10C, "the TRAP word, not the group's head");
+        assert_eq!(control.machine().get_register(1), 3, "the INCL ran first");
+    }
+
+    #[test]
+    fn step_halts_on_the_head_of_a_statement() {
+        const HEAD_HALT_MMS: &str = "\tLOC\t#100\nMain\tTRAP\t0,Halt,0\n";
+        let mut control = Control::new(HEAD_HALT_MMS, "head.mms").expect("assembles");
+
+        assert_eq!(control.step(), StepOutcome::Halted);
+
+        assert!(control.is_halted());
+        assert_eq!(control.marker_pc(), 0x100);
+    }
+
+    #[test]
+    fn continue_marks_the_run_in_flight_until_it_stops() {
+        let mut control = Control::new(INFINITE_MMS, "loop.mms").expect("assembles");
+        control.step(); // start the session Continue requires
+
+        assert_eq!(control.continue_chunk(1), StepOutcome::BudgetExhausted);
+        assert!(control.is_running(), "a Continue in flight reads as running");
+
+        control.end_in_flight();
         assert!(!control.is_running());
     }
 
