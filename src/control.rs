@@ -890,6 +890,7 @@ mod tests {
     use crate::control_bar::control_enablement;
     use crate::keys::keyboard_shortcut_for;
     use crate::output::OutputStream;
+    use crate::test_support::repeat_until;
 
     /// A five-iteration countdown loop. Line 3 (`SUBI`, the loop body) is
     /// the natural breakpoint target: it runs on every iteration, so a
@@ -1329,7 +1330,7 @@ mod tests {
     #[test]
     fn stepping_to_the_same_halt_marks_the_same_sync() {
         let mut control = Control::new(INVALID_SYNC_MMS, "sync.mms").expect("assembles");
-        while control.step() != StepOutcome::Halted {}
+        repeat_until(|| (control.step() == StepOutcome::Halted).then_some(()));
         assert_eq!(control.machine().get_exit_code(), 1);
         assert_eq!(control.marker_pc(), 0x104);
         assert_eq!(control.current_line(), Some(3));

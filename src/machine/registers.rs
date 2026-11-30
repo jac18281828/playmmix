@@ -250,6 +250,7 @@ mod tests {
 
     use crate::machine::fixtures::{CALL_MMS, REVERTING_MARGINAL_MMS, TWO_GREG_MMS};
     use crate::machine::pane::global_boundary_note;
+    use crate::test_support::repeat_until;
 
     /// Assemble `source` and load it, unexecuted -- the same shape
     /// `Control::assemble_and_load` uses, restated here so these tests
@@ -422,11 +423,12 @@ mod tests {
         continuity.observe(control.machine());
 
         let mut saw_nonzero_40 = false;
-        while !control.is_halted() {
+        repeat_until(|| {
             control.step();
             saw_nonzero_40 |= control.machine().get_register(40) != 0;
             continuity.observe(control.machine());
-        }
+            control.is_halted().then_some(())
+        });
         assert!(
             saw_nonzero_40,
             "fixture must write a nonzero value into $40"

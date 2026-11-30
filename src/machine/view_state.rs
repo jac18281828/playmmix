@@ -220,6 +220,7 @@ mod tests {
     use crate::machine::fixtures::{CALL_MMS, REVERTING_MARGINAL_MMS, TWO_GREG_MMS};
     use crate::machine::memory::{MEMORY_ROW_WIDTH, Segment};
     use crate::machine::registers::{PINNED_SPECIALS, RegisterClass};
+    use crate::test_support::repeat_until;
 
     /// Writes a register (so `rL` grows too, changing a special), then
     /// stores a byte into the data segment -- a real memory write, unlike
@@ -337,11 +338,12 @@ mod tests {
         view.reset(&control);
 
         let mut saw_nonzero_40 = false;
-        while !control.is_halted() {
+        repeat_until(|| {
             control.step();
             saw_nonzero_40 |= control.machine().get_register(40) != 0;
             view.observe(&control);
-        }
+            control.is_halted().then_some(())
+        });
         assert!(
             saw_nonzero_40,
             "fixture must write a nonzero value into $40"

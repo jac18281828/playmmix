@@ -22,6 +22,8 @@ mod layout;
 mod machine;
 mod output;
 mod share;
+#[cfg(test)]
+mod test_support;
 
 use control::{Control, StepOutcome, yield_to_event_loop};
 use control_bar::{ControlBar, ControlEnablement, control_enablement};
@@ -1475,6 +1477,8 @@ fn main() {
 mod tests {
     use super::*;
 
+    use crate::test_support::repeat_until;
+
     #[test]
     fn status_for_covers_every_step_outcome() {
         assert_eq!(status_for(StepOutcome::BudgetExhausted), "Running");
@@ -1509,10 +1513,10 @@ mod tests {
             &mut view_state,
         );
         assert!(error.is_none(), "fixture must still assemble");
-        let mut outcome = control.resume_chunk(control::CHUNK_BUDGET);
-        while outcome == StepOutcome::BudgetExhausted {
-            outcome = control.resume_chunk(control::CHUNK_BUDGET);
-        }
+        let outcome = repeat_until(|| {
+            let outcome = control.resume_chunk(control::CHUNK_BUDGET);
+            (outcome != StepOutcome::BudgetExhausted).then_some(outcome)
+        });
         (had_session, outcome)
     }
 
@@ -1741,17 +1745,15 @@ mod tests {
             );
             assert!(error.is_none(), "fixture must still assemble");
             let mut execution_stops = 0;
-            loop {
+            repeat_until(|| {
                 let (status, needs_tick) = advance_chunk_once(
                     control,
                     view_state,
                     &mut restart_signal,
                     &mut execution_stops,
                 );
-                if !needs_tick {
-                    return status;
-                }
-            }
+                (!needs_tick).then_some(status)
+            })
         }
 
         // A Run after something executed.
@@ -2533,9 +2535,7 @@ mod tests {
         // `step_pressed` ever runs), must not count as a stop.
         let (mut control, mut view_state) =
             fresh_control_and_view_state(RESTART_STRAIGHT_LINE_MMS, "stops-halted.mms");
-        while !control.is_halted() {
-            control.step();
-        }
+        repeat_until(|| (control.step() == StepOutcome::Halted).then_some(()));
         let mut restart_signal = false;
         let mut execution_stops = 0;
 
