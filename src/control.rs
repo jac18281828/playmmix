@@ -32,9 +32,10 @@ use crate::output::{CaptureHost, CapturedOutput, OutputBuffer, OutputSpan};
 /// stable MMIX architectural boundary, safe to restate here.
 const DATA_SEGMENT_START: u64 = 0x2000_0000_0000_0000;
 
-/// Instructions per chunk: the interrupt granularity for Run, Continue, and
-/// a chunked Next, since any of the three can only be interrupted at a
-/// chunk boundary. Not a throughput knob.
+/// Most instructions per chunk. Run, Continue, and a chunked Next can only
+/// be interrupted at a chunk boundary, and a chunk ends at this cap or at
+/// `CHUNK_TIME_MS`, whichever comes first: the time bounds Interrupt
+/// latency, this caps the work between yields. Not a throughput knob.
 ///
 /// Chunk wall-clock cost depends on opcode mix and memory-access pattern,
 /// not just instruction count, so this is sized to the heaviest measured
@@ -47,7 +48,8 @@ const DATA_SEGMENT_START: u64 = 0x2000_0000_0000_0000;
 ///
 /// checksmix holds guest memory in 8 KiB pages, so a chunk that stores to a
 /// fresh page on every instruction can allocate up to `CHUNK_BUDGET` x
-/// 8 KiB before Interrupt can take effect.
+/// 8 KiB before Interrupt can take effect; a chunk that time ends allocates
+/// less.
 pub const CHUNK_BUDGET: usize = 100_000;
 
 /// Milliseconds a chunk may run before it yields, whatever is left of its
@@ -77,11 +79,11 @@ fn browser_clock() -> f64 {
 /// Why [`Control::step`], [`Control::next_chunk`], [`Control::run_chunk`],
 /// or [`Control::continue_chunk`] stopped. Close to [`checksmix::Stop`] but
 /// adds `Advanced`: the operation completed without being interrupted by a
-/// halt, a breakpoint, or the budget running out -- a plain Step's one
-/// instruction, or a Next reaching the pre-call depth (whether that took
-/// one chunk or several). Neither `run_chunk` nor `continue_chunk` ever
-/// returns `Advanced`: a chunk that neither halts nor hits a breakpoint
-/// always exhausts its budget by construction.
+/// halt, a breakpoint, or the chunk's budget or time running out -- a plain
+/// Step's one instruction, or a Next reaching the pre-call depth (whether
+/// that took one chunk or several). Neither `run_chunk` nor
+/// `continue_chunk` ever returns `Advanced`: a chunk that neither halts nor
+/// hits a breakpoint always runs out of budget or time by construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepOutcome {
     /// Completed without interruption.
@@ -757,7 +759,7 @@ impl Control {
     /// all.
     ///
     /// Never returns `StepOutcome::Advanced`: a chunk that neither halts nor
-    /// hits a breakpoint always exhausts its budget. Ends the run
+    /// hits a breakpoint always runs out of budget or time. Ends the run
     /// (`is_running()` becomes `false`) on `Halted` or `Breakpoint`; leaves
     /// it running on `BudgetExhausted`, since the caller is expected to
     /// yield and call this again. No-op once halted. Also starts the session
@@ -866,10 +868,10 @@ fn next_reached(
 
 /// The single chunk-boundary yield point: hand control back to the browser
 /// event loop, then call `callback`. An Interrupt request is checked only
-/// between chunks (never inside one) because a chunk is bounded at
-/// `CHUNK_BUDGET` by construction -- that bound is the whole reason a chunk
-/// yields at all, so there is no second interruption mechanism to build
-/// here.
+/// between chunks (never inside one) because a chunk is bounded by
+/// `CHUNK_BUDGET` and `CHUNK_TIME_MS` by construction -- that bound is the
+/// whole reason a chunk yields at all, so there is no second interruption
+/// mechanism to build here.
 ///
 /// Returns the `Timeout` handle rather than leaking it via `forget()`: the
 /// caller holds it (see `App::chunk_timeout`) so Interrupt, or a `reload`
@@ -1573,10 +1575,13 @@ mod tests {
 
     #[test]
     fn a_breakpoint_reached_as_time_runs_out_still_stops_the_run() {
-        // Two SETLs and 2,047 SUBI/PBNZ pairs: the 4,096th instruction, the
-        // one the clock is read after, is the PBNZ that falls through to Done.
-        let source = "\tLOC\t#100\nMain\tSETL\t$1,0\n\tSETL\t$2,2047\nLoop\tSUBI\t$2,$2,1\n\tPBNZ\t$2,Loop\nDone\tTRAP\t0,Halt,0\n";
-        let mut control = Control::new(source, "edge.mms").expect("assembles");
+        // Two SETLs, then SUBI/PBNZ pairs ending on the instruction the clock
+        // is first read after: the PBNZ that falls through to Done.
+        let pairs = CLOCK_INTERVAL / 2 - 1;
+        let source = format!(
+            "\tLOC\t#100\nMain\tSETL\t$1,0\n\tSETL\t$2,{pairs}\nLoop\tSUBI\t$2,$2,1\n\tPBNZ\t$2,Loop\nDone\tTRAP\t0,Halt,0\n"
+        );
+        let mut control = Control::new(&source, "edge.mms").expect("assembles");
         control.set_clock(racing_clock);
         assert!(control.toggle_breakpoint(6));
         control.start_run();
@@ -1584,6 +1589,7 @@ mod tests {
         let outcome = control.run_chunk(CHUNK_BUDGET);
         assert_eq!(control.current_line(), Some(6));
         assert_eq!(outcome, StepOutcome::Breakpoint(control.get_pc()));
+        assert!(!control.is_running(), "the breakpoint ends the run");
     }
 
     #[test]
