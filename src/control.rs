@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
-use checksmix::{MMix, MMixAssembler, SourceLoc, entry_point, start_program, write_image};
+use checksmix::{MMix, MMixAssembler, SourceLoc, Stop, entry_point, start_program, write_image};
 use gloo_timers::callback::Timeout;
 
 use crate::output::{CaptureHost, CapturedOutput, OutputBuffer, OutputSpan};
@@ -112,13 +112,14 @@ pub struct Control {
     /// execute whatever uninitialized memory sits past the halt
     /// instruction.
     halted: bool,
-    /// The address `execute_tracked` was about to execute at its last call.
-    /// `marker_pc`'s only source of truth while halted: a `TRAP` halt
-    /// advances the PC before `execute_instruction` returns `false`, but a
-    /// diagnostic halt (a nonzero must-be-zero field, an unloaded trip
-    /// vector, an illegal rounding mode, and the like) leaves the PC exactly
-    /// on the fault, and `get_exit_code` alone cannot tell the two apart.
-    /// Recording the address before the call is right either way.
+    /// The address the halting instruction started at, once `halted`;
+    /// `run_tracked` keeps it current. `marker_pc`'s only source of truth
+    /// while halted: a `TRAP` halt advances the PC before the run returns
+    /// `Stop::Halted`, but a diagnostic halt (a nonzero must-be-zero field,
+    /// an unloaded trip vector, an illegal rounding mode, and the like)
+    /// leaves the PC exactly on the fault, and `get_exit_code` alone cannot
+    /// tell the two apart. Recording each instruction's start is right
+    /// either way.
     last_started_pc: u64,
     /// Set the first time Run, Step, or Next is issued since the last
     /// `new`/`reload` -- including a Run that stops at a resolved
@@ -368,8 +369,7 @@ impl Control {
     }
 
     /// The address "where you are": once `halted`, the address
-    /// `execute_tracked` recorded for the instruction whose
-    /// `execute_instruction()` call returned `false` -- see
+    /// `run_tracked` recorded for the halting instruction -- see
     /// `last_started_pc`. Otherwise identical to `get_pc()`. Both the editor's
     /// current-line lookup and the memory pane's current-row/current-
     /// instruction computation use this address, not the raw PC, so the
@@ -505,80 +505,89 @@ impl Control {
         let pre_call_depth = self.call_depth();
 
         self.session = true;
-        if !self.execute_tracked() {
+        let head = Self::run_tracked(&mut self.mmix, &mut self.last_started_pc, 1, |_| true);
+        if head == Stop::Halted {
             self.halted = true;
             return StepOutcome::Halted;
         }
 
-        if head_loc.is_some() && self.call_depth() == pre_call_depth {
-            let mut budget = 3;
-            while budget > 0 && self.assembler.source_loc(self.get_pc()) == head_loc.as_ref() {
-                if !self.execute_tracked() {
-                    self.halted = true;
-                    return StepOutcome::Halted;
-                }
-                budget -= 1;
+        if head_loc.is_some()
+            && self.call_depth() == pre_call_depth
+            && self.assembler.source_loc(self.get_pc()) == head_loc.as_ref()
+        {
+            let assembler = &self.assembler;
+            let rest = Self::run_tracked(&mut self.mmix, &mut self.last_started_pc, 3, |m| {
+                assembler.source_loc(m.get_pc()) != head_loc.as_ref()
+            });
+            if rest == Stop::Halted {
+                self.halted = true;
+                return StepOutcome::Halted;
             }
         }
 
         StepOutcome::Advanced
     }
 
-    /// Execute one instruction, recording its address first -- `marker_pc`'s
-    /// only source of truth while halted. Every `mmix.execute_instruction()`
-    /// call goes through here, so every loop that can halt shares one rule
-    /// for naming the instruction that did.
-    fn execute_tracked(&mut self) -> bool {
-        self.last_started_pc = self.get_pc();
-        self.mmix.execute_instruction()
+    /// `mmix.run_until(budget, stop)`, recording in `last_started_pc` the
+    /// address each instruction starts at -- `marker_pc`'s only source of
+    /// truth while halted. `run_until` never consults `stop` after the
+    /// halting instruction, so the address the condition last saw is the
+    /// one the halting instruction started at. Every run goes through here,
+    /// so every path that can halt shares one rule for naming the
+    /// instruction that did. An associated function over the two fields,
+    /// so a caller's `stop` can borrow `Control`'s other fields beside them.
+    fn run_tracked(
+        mmix: &mut MMix,
+        last_started_pc: &mut u64,
+        budget: usize,
+        mut stop: impl FnMut(&MMix) -> bool,
+    ) -> Stop {
+        *last_started_pc = mmix.get_pc();
+        let (_, reason) = mmix.run_until(budget, |m| {
+            *last_started_pc = m.get_pc();
+            stop(m)
+        });
+        reason
     }
 
-    /// Whether the PC now sits on a source line other than `origin` --
-    /// `Debugger::reached_new_line`'s own rule, shared here with
-    /// `next_chunk`. An address nothing was ever emitted at -- a gap
-    /// between `LOC`-separated regions, or past the end of the program --
-    /// answers false: it is inside no line, so it is not a new one.
-    fn reached_new_line(&self, origin: Option<&SourceLoc>) -> bool {
-        let Some(loc) = self.assembler.source_loc(self.get_pc()) else {
-            return false;
-        };
-        match origin {
-            Some(o) => loc != o,
-            None => true,
+    /// `next_reached` over this machine and load.
+    fn reached_target(&self, target: &NextTarget) -> bool {
+        next_reached(
+            &self.mmix,
+            &self.assembler,
+            &self.loaded_text_addresses,
+            target,
+        )
+    }
+
+    /// End a chunked Run, Continue, or Next on its `stop`, or leave it in
+    /// flight on `Stop::BudgetExhausted`. `Stop::Condition` reads as a
+    /// breakpoint: the caller has already ruled out every other condition
+    /// it gave `run_until`.
+    fn finish_chunk(&mut self, stop: Stop) -> StepOutcome {
+        match stop {
+            Stop::Halted => {
+                self.end_in_flight();
+                self.halted = true;
+                StepOutcome::Halted
+            }
+            Stop::Condition => {
+                self.end_in_flight();
+                StepOutcome::Breakpoint(self.get_pc())
+            }
+            _ => StepOutcome::BudgetExhausted,
         }
     }
 
-    /// Whether the PC has left the loaded image: not a member of
-    /// `loaded_text_addresses`, not what the source map alone would say.
-    /// The source map resolves a data-segment address to a real line too --
-    /// `HELLO_WORLD_MMS`'s `Text` label sits at `Data_Segment`, and
-    /// `source_loc` maps it to line 3 -- so a PC that wandered into data
-    /// would read as "reached a new line," not "left the image." checksmix's
-    /// own `source_loc` also scans every instruction to find the item's
-    /// size; `loaded_text_addresses` is a `BTreeSet`, one lookup per address
-    /// `next_chunk`'s continuation loop checks. Only running off the
-    /// program's own end, jumping to any other address `write_image` never
-    /// wrote, or landing on a PC at or above `Data_Segment`, leaves it.
-    fn left_loaded_image(&self) -> bool {
-        !self.loaded_text_addresses.contains(&self.get_pc())
-    }
-
-    /// `Debugger::do_next`'s stopping rule, plus a case checksmix's own
-    /// debugger never has to consider: the call depth is back at or below
-    /// `target.depth` AND the PC has reached a source line other than
-    /// `target.origin` -- depth alone would already read "reached" the
-    /// instant a line that jumps back onto itself (`Spin JMP Spin`)
-    /// finishes its own statement group, since a same-line jump never
-    /// changes depth; a line-only rule would stop a self-recursive call
-    /// before it actually returns, since the callee can share its caller's
-    /// line -- OR the PC has left the loaded image entirely
-    /// (`left_loaded_image`), since nothing sensible follows a PC that ran
-    /// off the program's own end. Either half alone is not enough; see
-    /// `left_loaded_image`'s own doc for why the source map can't take its
-    /// place.
-    fn next_reached(&self, target: &NextTarget) -> bool {
-        self.left_loaded_image()
-            || (self.call_depth() <= target.depth && self.reached_new_line(target.origin.as_ref()))
+    /// Run up to `budget` instructions, stopping sooner on a halt or a
+    /// resolved breakpoint, each checked after an instruction -- the shared
+    /// body of `run_chunk` and `continue_chunk`.
+    fn run_to_breakpoint(&mut self, budget: usize) -> StepOutcome {
+        let breakpoints = &self.resolved_breakpoints;
+        let stop = Self::run_tracked(&mut self.mmix, &mut self.last_started_pc, budget, |m| {
+            breakpoints.contains(&m.get_pc())
+        });
+        self.finish_chunk(stop)
     }
 
     /// `Debugger::do_next`'s rule, chunked: begin or continue a Next.
@@ -624,46 +633,44 @@ impl Control {
                 depth: pre_call_depth,
                 origin,
             };
-            if self.next_reached(&target) {
+            if self.reached_target(&target) {
                 return StepOutcome::Advanced;
             }
             self.running = true;
             self.next_target = Some(target);
         }
-        let target = self
-            .next_target
-            .clone()
-            .expect("set above, or by a prior call that left a continuation in flight");
+        let Some(target) = self.next_target.clone() else {
+            return StepOutcome::Advanced;
+        };
 
-        let mut count = 0usize;
-        while !self.next_reached(&target) {
-            if count >= budget {
-                return StepOutcome::BudgetExhausted;
-            }
-            if self.resolved_breakpoints.contains(&self.get_pc()) {
-                self.running = false;
-                self.next_target = None;
-                return StepOutcome::Breakpoint(self.get_pc());
-            }
-            if !self.execute_tracked() {
-                self.running = false;
-                self.next_target = None;
-                self.halted = true;
-                return StepOutcome::Halted;
-            }
-            count += 1;
+        if self.reached_target(&target) {
+            self.end_in_flight();
+            return StepOutcome::Advanced;
         }
-        self.running = false;
-        self.next_target = None;
-        StepOutcome::Advanced
+        if self.resolved_breakpoints.contains(&self.get_pc()) {
+            self.end_in_flight();
+            return StepOutcome::Breakpoint(self.get_pc());
+        }
+        let (breakpoints, assembler, loaded) = (
+            &self.resolved_breakpoints,
+            &self.assembler,
+            &self.loaded_text_addresses,
+        );
+        let stop = Self::run_tracked(&mut self.mmix, &mut self.last_started_pc, budget, |m| {
+            next_reached(m, assembler, loaded, &target) || breakpoints.contains(&m.get_pc())
+        });
+        if stop == Stop::Condition && self.reached_target(&target) {
+            self.end_in_flight();
+            return StepOutcome::Advanced;
+        }
+        self.finish_chunk(stop)
     }
 
     /// Execute up to `budget` instructions, stopping sooner on a halt or a
     /// resolved breakpoint -- the same shape as `Debugger::do_continue`:
-    /// execute, then check. `run_bounded` cannot serve here even at the same
-    /// budget: it hides every intermediate PC, so a breakpoint inside the
-    /// chunk would only be caught at the chunk boundary, which is the exact
-    /// granularity this loop exists to avoid.
+    /// one `run_until` call whose condition is the breakpoint set, tested
+    /// after every instruction, so a breakpoint inside the chunk stops it
+    /// on the instruction that reaches it.
     ///
     /// "Execute, then check" alone only ever inspects the PC a chunk
     /// *leaves*, never the one it *starts* on -- for every instruction but
@@ -699,49 +706,23 @@ impl Control {
             self.running = false;
             return StepOutcome::Breakpoint(self.get_pc());
         }
-        let mut count = 0usize;
-        loop {
-            if count >= budget {
-                return StepOutcome::BudgetExhausted;
-            }
-            if !self.execute_tracked() {
-                self.running = false;
-                self.halted = true;
-                return StepOutcome::Halted;
-            }
-            count += 1;
-            if self.resolved_breakpoints.contains(&self.get_pc()) {
-                self.running = false;
-                return StepOutcome::Breakpoint(self.get_pc());
-            }
-        }
+        self.run_to_breakpoint(budget)
     }
 
     /// gdb's `continue`: execute the instruction at the PC unconditionally
     /// -- even a breakpointed one, so a Continue after a Step or Next lands
     /// on a breakpointed line still makes progress, unlike `run_chunk`'s own
-    /// entry check -- then run up to `budget` further instructions exactly
-    /// as `run_chunk` does, stopping sooner on a halt or a resolved
-    /// breakpoint. No-op once halted; requires a started session, enforced
-    /// by the caller's own enablement, not repeated here.
+    /// entry check -- and up to `budget` instructions in all, stopping
+    /// sooner on a halt or a resolved breakpoint. `run_until` tests its
+    /// condition only after an instruction, which is what leaves the
+    /// breakpoint the PC sits on. No-op once halted; requires a started
+    /// session, enforced by the caller's own enablement, not repeated here.
     pub fn continue_chunk(&mut self, budget: usize) -> StepOutcome {
         if self.halted {
             return StepOutcome::Halted;
         }
         self.running = true;
-        if !self.execute_tracked() {
-            self.running = false;
-            self.halted = true;
-            return StepOutcome::Halted;
-        }
-        if self.resolved_breakpoints.contains(&self.get_pc()) {
-            self.running = false;
-            return StepOutcome::Breakpoint(self.get_pc());
-        }
-        match budget.checked_sub(1) {
-            Some(remaining) if remaining > 0 => self.run_chunk(remaining),
-            _ => StepOutcome::BudgetExhausted,
-        }
+        self.run_to_breakpoint(budget)
     }
 
     /// Resume whichever chunked operation -- Run, Continue, or Next -- is in
@@ -760,6 +741,61 @@ impl Control {
             self.run_chunk(budget)
         }
     }
+}
+
+/// Whether `pc` sits on a source line other than `origin` --
+/// `Debugger`'s own `reached_new_line` rule, shared here with
+/// `next_chunk`. An address nothing was ever emitted at -- a gap between
+/// `LOC`-separated regions, or past the end of the program -- answers
+/// false: it is inside no line, so it is not a new one.
+fn reached_new_line(assembler: &MMixAssembler, pc: u64, origin: Option<&SourceLoc>) -> bool {
+    let Some(loc) = assembler.source_loc(pc) else {
+        return false;
+    };
+    match origin {
+        Some(o) => loc != o,
+        None => true,
+    }
+}
+
+/// Whether `pc` has left the loaded image: not a member of
+/// `loaded_text_addresses`, not what the source map alone would say. The
+/// source map resolves a data-segment address to a real line too --
+/// `HELLO_WORLD_MMS`'s `Text` label sits at `Data_Segment`, and
+/// `source_loc` maps it to line 3 -- so a PC that wandered into data would
+/// read as "reached a new line," not "left the image." checksmix's own
+/// `source_loc` also scans every instruction to find the item's size;
+/// `loaded_text_addresses` is a `BTreeSet`, one lookup per address
+/// `next_chunk`'s continuation checks. Only running off the program's own
+/// end, jumping to any other address `write_image` never wrote, or landing
+/// on a PC at or above `Data_Segment`, leaves it.
+fn left_loaded_image(loaded_text_addresses: &BTreeSet<u64>, pc: u64) -> bool {
+    !loaded_text_addresses.contains(&pc)
+}
+
+/// `Debugger::do_next`'s stopping rule, plus a case checksmix's own
+/// debugger never has to consider: the call depth is back at or below
+/// `target.depth` AND the PC has reached a source line other than
+/// `target.origin` -- depth alone would already read "reached" the instant
+/// a line that jumps back onto itself (`Spin JMP Spin`) finishes its own
+/// statement group, since a same-line jump never changes depth; a
+/// line-only rule would stop a self-recursive call before it actually
+/// returns, since the callee can share its caller's line -- OR the PC has
+/// left the loaded image entirely (`left_loaded_image`), since nothing
+/// sensible follows a PC that ran off the program's own end. Either half
+/// alone is not enough; see `left_loaded_image`'s own doc for why the
+/// source map can't take its place. Free over its inputs so `next_chunk`'s
+/// `run_until` condition can call it while the machine is borrowed.
+fn next_reached(
+    mmix: &MMix,
+    assembler: &MMixAssembler,
+    loaded_text_addresses: &BTreeSet<u64>,
+    target: &NextTarget,
+) -> bool {
+    let pc = mmix.get_pc();
+    left_loaded_image(loaded_text_addresses, pc)
+        || (mmix.call_depth() <= target.depth
+            && reached_new_line(assembler, pc, target.origin.as_ref()))
 }
 
 /// The single chunk-boundary yield point: hand control back to the browser
