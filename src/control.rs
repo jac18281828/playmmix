@@ -37,17 +37,18 @@ const DATA_SEGMENT_START: u64 = 0x2000_0000_0000_0000;
 ///
 /// Chunk wall-clock cost depends on opcode mix and memory-access pattern,
 /// not just instruction count, so this is tuned to the heaviest reproduced
-/// mix, not the cheapest. Measured under `wasm32-unknown-unknown` at
-/// `opt-level = 'z'` (the release profile playmmix builds) on V8 (Node; the
-/// same wasm engine Chrome embeds), running 3,000,000 instructions of each
-/// mix: a tight `ADDU`/`JMP` loop ~268 ms; a mix that touches memory
-/// (`STOU`/`LDOU`/`MULU`/`DIVU`) ~508 ms; a loop that keeps writing to fresh
-/// addresses, growing checksmix's `HashMap<u64,u8>`-backed memory, ~735 ms
-/// -- the worst case, since a growing hash map is the most expensive access
-/// pattern this interpreter has. Instruction cost is roughly linear in count
-/// for a fixed mix, so scaling down to 1,000,000 brings the growing-heap
-/// case to ~245 ms (the actual worst-case Interrupt latency this budget is
-/// tuned for) while dropping the tight-loop case to ~90 ms.
+/// mix, not the cheapest. Tuned against checksmix 0.5.0 under
+/// `wasm32-unknown-unknown` at `opt-level = 'z'` (the release profile
+/// playmmix builds) on V8 (Node; the same wasm engine Chrome embeds),
+/// running 3,000,000 instructions of each mix: a tight `ADDU`/`JMP` loop
+/// ~268 ms; a mix that touches memory (`STOU`/`LDOU`/`MULU`/`DIVU`) ~508 ms;
+/// a loop that keeps writing to fresh addresses ~735 ms, the slowest mix
+/// measured. Scaling to 1,000,000 put that case near ~245 ms of Interrupt
+/// latency. checksmix 0.9.0 executes faster, so these are upper bounds.
+///
+/// Since 0.9.0 checksmix holds guest memory in 8 KiB pages, so a chunk that
+/// stores to a fresh page on every instruction can allocate up to
+/// `CHUNK_BUDGET` x 8 KiB before Interrupt can take effect.
 pub const CHUNK_BUDGET: usize = 1_000_000;
 
 /// Why [`Control::step`], [`Control::next_chunk`], [`Control::run_chunk`],
