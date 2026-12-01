@@ -21,6 +21,15 @@ h1 {
     margin: 0;
 }
 
+/* The deployed version beside the title: small and muted, so it answers
+   "which release is this?" without competing with the controls. */
+.app-version {
+    margin-left: 0.4rem;
+    font-size: 0.7rem;
+    font-weight: normal;
+    color: #888;
+}
+
 pre {
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
     font-size: 0.9rem;

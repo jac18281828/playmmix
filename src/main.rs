@@ -42,6 +42,11 @@ use output::OutputPane;
 /// breakpoint/PC line lookups need the same name on every assemble.
 const SOURCE_FILENAME: &str = "source.mms";
 
+/// The version shown beside the title, read from `Cargo.toml` at build
+/// time. A release tag points at a commit whose `Cargo.toml` reads the
+/// tag's version (AGENTS.md, Release), so the live site names its release.
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// How long a keystroke's `SourceChanged` waits, with no further keystroke,
 /// before `Msg::ReassembleSource` actually re-assembles and (on a parse
 /// error) shows one -- so typing a line the assembler can't parse yet (e.g.
@@ -1379,7 +1384,12 @@ impl Component for App {
         html! {
             <main ref={self.main_ref.clone()} style={main_style_attr}>
                 <div class="app-header">
-                    <h1>{ "playmmix" }</h1>
+                    <h1>
+                        { "playmmix" }
+                        <span class="app-version" title={format!("playmmix {APP_VERSION}")}>
+                            { APP_VERSION }
+                        </span>
+                    </h1>
                     <button
                         class="header-button new-button"
                         onclick={on_new}
