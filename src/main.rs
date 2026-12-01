@@ -1385,10 +1385,8 @@ impl Component for App {
             <main ref={self.main_ref.clone()} style={main_style_attr}>
                 <div class="app-header">
                     <h1>
-                        { "playmmix" }
-                        <span class="app-version" title={format!("playmmix {APP_VERSION}")}>
-                            { APP_VERSION }
-                        </span>
+                        { "playmmix " }
+                        <span class="app-version">{ APP_VERSION }</span>
                     </h1>
                     <button
                         class="header-button new-button"
