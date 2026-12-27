@@ -244,7 +244,8 @@ impl Control {
         source: &str,
         filename: &str,
     ) -> Result<(MMix, MMixAssembler, OutputBuffer), String> {
-        let mut assembler = MMixAssembler::new(source, filename);
+        let source = line_directives_as_comments(source);
+        let mut assembler = MMixAssembler::new(&source, filename);
         assembler.parse()?;
         let output: OutputBuffer = Rc::new(RefCell::new(CapturedOutput::default()));
         Self::record_warnings(&assembler, filename, &output);
@@ -810,6 +811,24 @@ impl Control {
             self.run_chunk(budget)
         }
     }
+}
+
+/// `source` with a `%` for each `#` in column 1, which makes a line directive
+/// (`# 13 "foo.mms"`) an ordinary comment. The editor holds one buffer and
+/// marks errors, breakpoints and the current line by its own line numbers; a
+/// directive would report another file's instead. Every other `#` in column 1
+/// already opens a comment, and no line or column moves. A leading byte order
+/// mark is dropped, as checksmix drops it, so it cannot hide a directive.
+fn line_directives_as_comments(source: &str) -> String {
+    source
+        .strip_prefix('\u{FEFF}')
+        .unwrap_or(source)
+        .split_inclusive('\n')
+        .flat_map(|line| match line.strip_prefix('#') {
+            Some(rest) => ["%", rest],
+            None => ["", line],
+        })
+        .collect()
 }
 
 /// Whether `pc` sits on a source line other than `origin` --
@@ -2289,6 +2308,40 @@ mod tests {
             !control.is_running(),
             "Interrupt must stop a Next that never reaches a new line"
         );
+    }
+
+    #[test]
+    fn only_a_hash_in_column_one_becomes_a_comment_marker() {
+        assert_eq!(
+            line_directives_as_comments("# 13 \"foo.mms\"\r\n\tLOC\t#100\n #x\n# last"),
+            "% 13 \"foo.mms\"\r\n\tLOC\t#100\n #x\n% last"
+        );
+        assert_eq!(
+            line_directives_as_comments("\u{FEFF}# 13 \"foo.mms\"\n"),
+            "% 13 \"foo.mms\"\n"
+        );
+    }
+
+    #[test]
+    fn a_line_directive_leaves_the_buffers_own_line_numbers() {
+        for name in ["foo.mms", "source.mms"] {
+            let directive = format!("# 13 \"{name}\"");
+            let source = format!(
+                "\tLOC\t#100\n{directive}\nMain\tSETL\t$1,5\n{directive}\n\tSETL\t$2,6\n\tTRAP\t0,Halt,0\n"
+            );
+            let mut control = Control::new(&source, "source.mms").expect("assembles");
+            assert_eq!(control.current_line(), Some(3), "{directive}");
+            assert!(control.toggle_breakpoint(5), "{directive}");
+            assert!(!control.toggle_breakpoint(13), "{directive}");
+
+            // Both statements carry the same directive; one Step runs one.
+            assert_eq!(control.step(), StepOutcome::Advanced);
+            assert_eq!(control.current_line(), Some(5), "{directive}");
+
+            let invalid = format!("\tLOC\t#100\n{directive}\nMain\tBOGUS\t$1,1\n");
+            let error = control.reload(&invalid).expect_err("BOGUS is no opcode");
+            assert!(error.starts_with("source.mms:3:6: "), "{error}");
+        }
     }
 
     /// A straight-line program -- no loop, no call -- long enough that
