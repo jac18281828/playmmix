@@ -851,12 +851,9 @@ fn reached_new_line(assembler: &MMixAssembler, pc: u64, origin: Option<&SourceLo
 /// source map resolves a data-segment address to a real line too --
 /// `HELLO_WORLD_MMS`'s `Text` label sits at `Data_Segment`, and
 /// `source_loc` maps it to line 5 -- so a PC that wandered into data would
-/// read as "reached a new line," not "left the image." checksmix's own
-/// `source_loc` also scans every instruction to find the item's size;
-/// `loaded_text_addresses` is a `BTreeSet`, one lookup per address
-/// `next_chunk`'s continuation checks. Only running off the program's own
-/// end, jumping to any other address `write_image` never wrote, or landing
-/// on a PC at or above `Data_Segment`, leaves it.
+/// read as "reached a new line," not "left the image." Only running off the
+/// program's own end, jumping to any other address `write_image` never
+/// wrote, or landing on a PC at or above `Data_Segment`, leaves it.
 fn left_loaded_image(loaded_text_addresses: &BTreeSet<u64>, pc: u64) -> bool {
     !loaded_text_addresses.contains(&pc)
 }

@@ -43,9 +43,9 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
 name = "checksmix"
-version = "0.9.3"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2a45321f5ae0563d06cc341f6815e96cc46cbfac34ce815dcd7c3b0c5ca7f0f"
+checksum = "419d28fe027ad4f1538f5ec59e13dad5046bbf0ba02c225ffcd1208fe99e1bdf"
 dependencies = [
  "pest",
  "pest_derive",
