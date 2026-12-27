@@ -87,7 +87,7 @@ owner's go (Workflow, rule 4).
 - **Tag:** bare `X.Y.Z`, signed and annotated, on R.
 - **S, the stage commit:** bump `Cargo.toml` to `X.Y.(Z+1)`, run
   `cargo check` so `Cargo.lock` follows, commit both as `docs: X.Y.(Z+1)`.
-- **Land:** fast-forward `main` to S, push `main`, and push the tag only once
-  `main`'s CI is green. Never tag S.
+- **Land:** open a pull request, then fast-forward `main` to S, push `main`,
+  and push the tag only once `main`'s CI is green. Never tag S.
 - **Verify:** the deploy run succeeds and the live wasm names the checksmix
   it was built on (`checksmix-X.Y.Z` in the bundle).
