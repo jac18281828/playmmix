@@ -77,11 +77,8 @@ pub struct Span {
 /// rule carries, so it survives grammar edits that only add or reorder
 /// rules. Re-run it against a newer `mmixal.pest` if the keyword set drifts.
 ///
-/// `debug` is added by hand, lower-case: it is a source preprocessor
-/// directive (`Self::preprocess_debug` in `$CHECKSMIX/src/mmixal.rs`), not a
-/// grammar rule, so the extraction above never finds it. Every other keyword
-/// matches only its upper-case spelling: the grammar has no case-insensitive
-/// literals left.
+/// A keyword matches only its upper-case spelling: the grammar has no
+/// case-insensitive literals.
 static KEYWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
         "16ADDU", "16ADDUI", "2ADDU", "2ADDUI", "4ADDU", "4ADDUI", "8ADDU", "8ADDUI", "ADD",
@@ -110,8 +107,6 @@ static KEYWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "TRAP", "TRIP", "UNSAVE", "WDIF", "WDIFI", "WYDE", "XOR", "XORI", "ZSEV", "ZSEVI", "ZSN",
         "ZSNI", "ZSNN", "ZSNNI", "ZSNP", "ZSNPI", "ZSNZ", "ZSNZI", "ZSOD", "ZSODI", "ZSP", "ZSPI",
         "ZSZ", "ZSZI",
-        // The preprocessor's own directive, not a grammar rule (see above).
-        "debug",
     ]
     .into_iter()
     .collect()
@@ -471,7 +466,7 @@ mod tests {
 
     #[test]
     fn mnemonic_after_label_is_a_keyword() {
-        let line = "Main\tdebug \"hi\"";
+        let line = "Main\tLDA\t$255,Text";
         let spans = classify(line);
 
         assert_eq!(
@@ -486,7 +481,7 @@ mod tests {
                 .iter()
                 .find(|s| s.kind == TokenKind::Keyword)
                 .map(|s| span_text(line, s)),
-            Some("debug")
+            Some("LDA")
         );
     }
 
@@ -830,11 +825,11 @@ mod tests {
             line: "Main\tdebug \"hi\"",
             spans: &[
                 (TokenKind::Label, "Main"),
-                (TokenKind::Keyword, "debug"),
+                (TokenKind::UnknownMnemonic, "debug"),
                 (TokenKind::String, "\"hi\""),
             ],
             defines_main: true,
-            assembles: true,
+            assembles: false,
         },
         // H15
         HighlightCase {

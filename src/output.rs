@@ -29,7 +29,7 @@ pub struct OutputSpan {
 /// The committed spans, plus stdout's and stderr's own undecoded tail --
 /// bytes a `write` call has seen but not yet resolved into a whole
 /// character. The two tails are kept apart so a byte from one stream can
-/// never complete a character the other began; `debug`/diagnostic text
+/// never complete a character the other began; diagnostic text
 /// bypasses both, since checksmix hands it over as a complete, already-
 /// valid `&str`.
 ///

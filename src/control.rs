@@ -831,7 +831,7 @@ fn reached_new_line(assembler: &MMixAssembler, pc: u64, origin: Option<&SourceLo
 /// `loaded_text_addresses`, not what the source map alone would say. The
 /// source map resolves a data-segment address to a real line too --
 /// `HELLO_WORLD_MMS`'s `Text` label sits at `Data_Segment`, and
-/// `source_loc` maps it to line 3 -- so a PC that wandered into data would
+/// `source_loc` maps it to line 5 -- so a PC that wandered into data would
 /// read as "reached a new line," not "left the image." checksmix's own
 /// `source_loc` also scans every instruction to find the item's size;
 /// `loaded_text_addresses` is a `BTreeSet`, one lookup per address
@@ -1085,19 +1085,19 @@ mod tests {
     #[test]
     fn a_breakpoint_on_a_data_segment_line_is_rejected() {
         // Reproduces against playmmix's own default program: `main.rs`'s
-        // HELLO_WORLD_MMS, line 3, is `Text BYTE "Hello world!",'\n',0` --
+        // HELLO_WORLD_MMS, line 5, is `Text BYTE "Hello world!",10,0` --
         // a data line with a real, resolvable address the PC never reaches.
         let mut control =
             Control::new(crate::examples::HELLO_WORLD_MMS, "hello.mms").expect("assembles");
 
-        let addr = expect_addr(crate::examples::HELLO_WORLD_MMS, "hello.mms", 3);
+        let addr = expect_addr(crate::examples::HELLO_WORLD_MMS, "hello.mms", 5);
         assert!(
             addr >= DATA_SEGMENT_START,
-            "line 3 must resolve into the data segment for this test to mean anything"
+            "line 5 must resolve into the data segment for this test to mean anything"
         );
 
         assert!(
-            !control.toggle_breakpoint(3),
+            !control.toggle_breakpoint(5),
             "a data-segment line must never accept a breakpoint that can't fire"
         );
         assert!(control.breakpoint_lines().is_empty());
@@ -1271,7 +1271,7 @@ mod tests {
         // `run_marks_the_get_that_faulted_not_a_trap_after_it` for a
         // diagnostic halt, which never advances the PC at all).
         // current_line() must resolve to the TRAP's own source line --
-        // HELLO_WORLD_MMS's `TRAP 0,Halt,0` is line 10.
+        // HELLO_WORLD_MMS's `TRAP 0,Halt,0` is line 12.
         let mut control =
             Control::new(crate::examples::HELLO_WORLD_MMS, "hello.mms").expect("assembles");
         let outcome = control.run_chunk(1_000_000);
@@ -1284,7 +1284,7 @@ mod tests {
         );
         assert_eq!(
             control.current_line(),
-            Some(10),
+            Some(12),
             "marker_pc must resolve to the halting TRAP's source line"
         );
     }
@@ -1678,15 +1678,14 @@ mod tests {
         );
     }
 
-    /// `BYTE 300` warns (a data value wider than its unit) and `debug "hi"`
+    /// `BYTE 300` warns (a data value wider than its unit) and `Fputc`
     /// writes to stdout -- the warning must precede that write.
-    const WARNING_MMS: &str =
-        "\tLOC\t#100\nWarn\tBYTE\t300\nMain\tdebug \"hi\"\n\tTRAP\t0,Halt,0\n";
+    const WARNING_MMS: &str = "\tLOC\t#100\nWarn\tBYTE\t300\nMain\tSET\t$255,'h'\n\tTRAP\t0,Fputc,StdOut\n\tTRAP\t0,Halt,0\n";
 
     #[test]
     fn a_warning_becomes_a_diagnostic_span_before_the_programs_own_output() {
         let mut control = Control::new(WARNING_MMS, "warn.mms").expect("assembles");
-        // `debug "hi"` writes only once the program actually runs.
+        // `Fputc` writes only once the program actually runs.
         assert_eq!(control.run_chunk(CHUNK_BUDGET), StepOutcome::Halted);
         let output = control.output();
 
@@ -1703,7 +1702,7 @@ mod tests {
         let stdout_index = output
             .iter()
             .position(|span| span.stream == OutputStream::Stdout)
-            .expect("debug \"hi\" writes to stdout");
+            .expect("Fputc writes to stdout");
         assert!(
             warning_index < stdout_index,
             "the warning must precede the program's own output"
@@ -1724,7 +1723,7 @@ mod tests {
 
     /// Prints `é` (`#C3`, `#A9`) to stdout one byte at a time through
     /// `Fputc`, the way a program built around single bytes rather than
-    /// `Fputs`/`debug` would.
+    /// `Fputs` would.
     const FPUTC_MULTIBYTE_MMS: &str = "\tLOC\t#100\nMain\tSET\t$255,#C3\n\tTRAP\t0,Fputc,StdOut\n\tSET\t$255,#A9\n\tTRAP\t0,Fputc,StdOut\n\tTRAP\t0,Halt,0\n";
 
     #[test]
@@ -2074,13 +2073,15 @@ mod tests {
     }
 
     #[test]
-    fn next_on_a_debug_line_lands_on_the_next_source_line_in_one_call() {
-        // `debug` compiles to a single, mapped `TRAP` at its own address --
-        // Next must land on the line after it in this one call.
+    fn next_on_a_printing_trap_lands_on_the_next_source_line_in_one_call() {
+        // `TRAP 0,Fputs,StdOut` is a single, mapped instruction -- Next must
+        // land on the line after it in this one call.
         let mut control =
             Control::new(crate::examples::HELLO_WORLD_MMS, "hello.mms").expect("assembles");
+        control.step(); // land on the Fputs line
+        assert_eq!(control.current_line(), Some(10), "fixture assumption");
         let pre_call_depth = control.call_depth();
-        let next_line_addr = expect_addr(crate::examples::HELLO_WORLD_MMS, "hello.mms", 8);
+        let next_line_addr = expect_addr(crate::examples::HELLO_WORLD_MMS, "hello.mms", 11);
 
         let outcome = control.next_chunk(CHUNK_BUDGET);
 
@@ -2088,12 +2089,12 @@ mod tests {
         assert_eq!(
             control.call_depth(),
             pre_call_depth,
-            "the debug TRAP never pushes a call frame, so depth must be unchanged"
+            "a printing TRAP never pushes a call frame, so depth must be unchanged"
         );
         assert_eq!(
             control.get_pc(),
             next_line_addr,
-            "Next must land on the line after the debug directive"
+            "Next must land on the line after the printing TRAP"
         );
         assert!(
             control.assembler.source_loc(control.marker_pc()).is_some(),
@@ -2205,20 +2206,19 @@ mod tests {
     }
 
     #[test]
-    fn next_on_a_debug_line_that_is_the_programs_last_statement_prints_once_then_stops_at_the_image_edge()
-     {
-        // When `debug` is the program's last statement, nothing follows its
-        // own `TRAP` in the loaded image: the PC lands past everything
+    fn next_on_a_printing_trap_at_the_image_edge_prints_once_then_stops() {
+        // When a printing `TRAP` is the program's last statement, nothing
+        // follows it in the loaded image: the PC lands past everything
         // `write_image` wrote, so `left_loaded_image` fires and Next stops
         // there with `Advanced`, not `Halted` -- the same image-edge rule
         // `next_stops_at_the_end_of_the_image_instead_of_halting` pins for a
-        // program with no `debug` at all. This pins that the debug print
-        // still runs exactly once in this one call, and that stdout stays
-        // at one copy of "bye\n" -- not two -- across both this stop and a
-        // further Next, which then does run into truly unwritten memory and
-        // halts there.
-        const DEBUG_LAST_MMS: &str = "\tLOC\t#100\nMain\tdebug \"bye\"\n";
-        let mut control = Control::new(DEBUG_LAST_MMS, "x.mms").expect("assembles");
+        // program that prints nothing. This pins that the print still runs
+        // exactly once in this one call, and that stdout stays at one copy
+        // of "bye\n" -- not two -- across both this stop and a further Next,
+        // which then does run into truly unwritten memory and halts there.
+        const PRINT_LAST_MMS: &str = "\tLOC\tData_Segment\n\tGREG\t@\nText\tBYTE\t\"bye\",10,0\n\tLOC\t#100\nMain\tLDA\t$255,Text\n\tTRAP\t0,Fputs,StdOut\n";
+        let mut control = Control::new(PRINT_LAST_MMS, "x.mms").expect("assembles");
+        control.step(); // land on the Fputs line
         let stdout_text = |control: &Control| -> String {
             control
                 .output()
@@ -2235,10 +2235,10 @@ mod tests {
         assert_eq!(
             stdout_text(&control),
             "bye\n",
-            "the debug print must have run exactly once in this one call"
+            "the print must have run exactly once in this one call"
         );
 
-        // Nothing follows the debug line -- a further Next runs into memory
+        // Nothing follows the Fputs line -- a further Next runs into memory
         // write_image never wrote, decodes it as TRAP 0,Halt,0, and halts.
         let second = control.next_chunk(CHUNK_BUDGET);
 
@@ -2288,40 +2288,6 @@ mod tests {
         assert!(
             !control.is_running(),
             "Interrupt must stop a Next that never reaches a new line"
-        );
-    }
-
-    #[test]
-    fn debug_prints_after_put_rg_255_makes_dollar_254_local() {
-        // Pins that `debug` prints cleanly once `PUT rG,255` has moved
-        // `$254` into the local range: its `TRAP 0,Debug,K` touches no
-        // register, so nothing about `rG` reaches it. At 0.3.10 the same
-        // sequence halted instead -- the old stub's own `SAVE $254,0`
-        // requires `X` global (`X >= rG`), which `$254` no longer was.
-        // `next_chunk` stops on the line after `debug`, before its own
-        // trailing `TRAP 0,Halt,0` ever runs, so "no diagnostic at all"
-        // unambiguously means this printed instead of halting.
-        const PUT_RG_THEN_DEBUG_MMS: &str =
-            "\tLOC\t#100\nMain\tPUT\trG,255\n\tdebug \"hi\"\n\tTRAP\t0,Halt,0\n";
-        let mut control = Control::new(PUT_RG_THEN_DEBUG_MMS, "rg.mms").expect("assembles");
-
-        assert_eq!(control.step(), StepOutcome::Advanced, "PUT rG,255");
-        assert_eq!(control.next_chunk(CHUNK_BUDGET), StepOutcome::Advanced);
-        assert!(!control.is_halted());
-
-        let output = control.output();
-        let stdout_text: String = output
-            .iter()
-            .filter(|span| span.stream == OutputStream::Stdout)
-            .map(|span| span.text.as_str())
-            .collect();
-        assert_eq!(stdout_text, "hi\n", "debug must print after PUT rG,255");
-        assert!(
-            !output
-                .iter()
-                .any(|span| span.stream == OutputStream::Diagnostic),
-            "no diagnostic must appear -- the old stub's SAVE $254,0 would \
-             have halted here instead of printing"
         );
     }
 
