@@ -2,15 +2,14 @@
 
 <a href="https://playmmix.2ad.com"><img src="docs/img/playmmix.gif" alt="playmmix stepping through &quot;Is 13 prime?&quot;: registers change with each step, then Run halts with $0 = 1, prime" width="600"></a>
 
-Write, run and single-step Knuth's MMIX assembly in your browser, on a
-desktop or a phone, with nothing to install.
+Write, run and single-step MMIX assembly in your browser, on a desktop or a
+phone, with nothing to install.
 
 **[Try it: playmmix.2ad.com](https://playmmix.2ad.com)**
 
 ## Examples to try
 
 Click a program's link to open it in `playmmix`, loaded and ready to run.
-Hello is short enough to paste in by hand.
 
 ### Say hello
 
@@ -59,11 +58,10 @@ February from 2000, prints only the leap years.
 
 ### Digits of pi
 
-A showpiece: an MMIX program that computes `DIGITS` decimal places of pi
-with Machin's formula, doing arbitrary-precision arithmetic on arrays held
-in memory, each array standing in for one number too wide for any
-register. `DIGITS` runs 1–1000. At 343 lines the source lives behind the
-link.
+Computes `DIGITS` decimal places of pi with Machin's formula, doing
+arbitrary-precision arithmetic on arrays held in memory, each array standing
+in for one number too wide for any register. `DIGITS` runs 1–1000. At 343
+lines the source lives behind the link.
 
 **[Open in `playmmix`](https://playmmix.2ad.com/#p=7Vrrb-M4Dv_uv0LYS9GXm7HTJH0seti0mZntIn2gSa_Y-TAHNVYao7bls-VJu3_9kpIfiq2kDa53ex_OyEwcSaQo8idSpLpFhv6TL1LCZyT22-RiTqMnRoaXXy8nY_LIAr6wiUsEJ67jOG1ry9oiV3Q696PtlMx4EmYBtYGSnBG3v0eTqaDRjvupt0sOSLf63Tk82bWJyJIohcHAw4-ApVhwkrLEZymhZMrDOBMsIVMakTQLCXuhUxG8tslnmI9EWfgInVIi4qfAQnBOFr7HUAzCI0YS9uSnwMEmKSe-IIH_Azj7EQlZyJNXeINe6p0SmIAmCX0FJrDsB7LgiZfa5JGmTC5TPWQn8oGrx6Z-SAPiKT3FIASOh-WEPBXAIvWfIn_mg9hC9pCZn6SiDYr9MQbCwCZXWZC_DTzvEldOI4-Ms0d8Bw5qUTRhJODRE8z0w099HsEMWSD8OADeQv6mnufjm6RPs0eRgIrgNy4kImJOhVqYLfUhhcEmIvyQkYMDGMFISuGdJr6Yh0z4UyJo9jQXRDKJaYzqmwITn3mEZ_mKHl_Vd65B1JpUB3bIl7aVI4Zcwj98QI_W1_vB3ZBobT1rcjMZjIZVkyLbd_flWOtBtZbdO2r8_vHupxNrNBhPbr58KTuP93YeDtxdCwQfDQdgfsAJQklIy5BOrwfyCWiJaYpa-Hr3-SugFs1sSw2ikqS-EHPAJckiNRY1KVGELPMhPGYA3gXoLWeFWpA7ZxG1rVxuMrq5UOuigv5zzJ5CFomyU1LB84t1DjJccNBm3nNzMRlo0LNu-cJ1inalTfXYbu0l_1Zf5Uw6HXbBP9s1yAHzsGSQJA35f9k_3nswEExYEm4yfpyFtzzdkOKaPW1CccdS2Ce9TUiGbHqezQzDczx2DDQjRD48579PPuP3T4ftn2zHajD5G0L_ioLfgee3q1vZiL_HgiYC0XoAD_nGEj5AZO3Ark7OWs7uKThDUbgjhHHLQcf7BwxsW-Xwcr7x54n8bnVsp9l4aD9Y30aq8fwbKRqRzRBw3yTo6lwmN0Vjy7FblTYGw-F9Pid8jiuC-_P7fAb4VEgrlv9tZDVmvr1RfQ4qMVfKBY9flVI8lgpQCuzCZHrWckE52EJOz7DBLrTUtkoKkwoc8zIvcr1c5NK1-rbUVzH4_Pq6aEf2S1KPhrlqenbLtVvdps56Umfdps5AmV1NZ2X7Cp1djKzG7CadXaaoWg1FCVOB1iX-jEDYqSAFEQbRZBMWQKiDcK5o39bZg3WZg6nEUtdWxL-z1Kgc0MGhptFvRYeiuuYr9GDAlNRbUz8gkdUUoRTaMZHI4XdMWA0pNDrHqsbVFe9qii8CfKF6W0Vunii8Yiv5dFY0lpi1gR4D1IH54GCD_ULwFp48CqlArE5LELwj9qLGQsDNZ9eUP1ArOLLL8NK0zJENH-fdTsTQ2Ac0DMc1NPRtkGflRlnCwtX9iFQ-pHW0wrm0emXH8PIf9wUr6NACWSV9crdqJx6-H2ngB_oG2MBqrXx5xh1YnO8qIBQHN6ZjYe9Ma1-CQ8DoGjwgCl5JnPCYPlEBcBB8QaEbATFLeASnr0KC_ywYHkyuIT-VWVd1SBzaINU6SHSbkAAD9HQDlxaTltECUQmJjuw4akKitwYS3RVO5v0BDVZr5cszQiI_6K8KY_vLYczOEbA6m7CKzKE07Mk6w57Y8Pkgww4uG4YFYd5n2LKjX4uWpWGPpMX7xo4j3eJlsD6WHSfrF3d-TYrRIOw1v8A91LTu0WpermUinFQ750NwBMq1cm0acZQniatwdCBxRGQ3-bv6QVPInhkkqMCjhq9V4Mpn-QvANW6CC4T5KHDVvYaOoSXUrcDQdTEaZLrm5zxJ-KI5S08yWwEiE2UJil5djI92U6BeK9fnCniFpCzSvOySPcgYv--c7GFebZMXyJbTf2V4bIRsBnSsDiJVTgcHGT_KUlLmbJBXB4IlERV-9CR9GSBW8DjGnzyaMlWCmCd-9IxNMeafwCbD484s4Iu0yniqlKkR1E7sZl55ez_-9TdlrWautExZyy_fS9lIljcgdJ0391FJALl6Y6oSGUDkOiYqg3wlEIGiZ5K6PEMaj89Ee7YwGT0jned9QAHaEKwcAjy454EnijjggApumtp2anxc4OPgiYiUWMISY9UA5rHGsizYG3EeAzzkysicpgidLHrGgREXc4DQKWE_GByPAoq1Q5QKPFsWeJIfAgkSaSwWzv0UjlBsmlfWUnWezquP0OfBFmlvanWVJzSzHHAYSn7pyLbIBGeXssG3WgxmBR6TpbUd1Oruz6oJdwUWQ-NX8sxYnA_HiqlIWTDDHUinQtY8y4TAB9ayQmhcQKNksw5n2uKamfUapjrUWs5arGkF5KL4m_sMeEWXcaqwUOoMjL2Y-9M5GhprdBHoSNZ_BQ2k6TKlh3bTEG5hCMTUu9yIrp36IrXV5MexpsNV0w1mIDmMsd6cvl7r2mz6-nRbZCx9aw4yAFfve0fWOkP-gxE9i6ztXFVSRoeNhVBGvddljKEl2ht7nc56t9MIpQgeu2OOpI2Y59aywZoNct-hTLwUqBA02lXFz3Kn4Y0BTfE-AWKdVlLE8jxoAq8XshR3J6gkLcvosD3SUlHynqMAtSzqty3dEWwMwLWxqrg_MHA1VUSX2a4OntW2_3_c_YC4C4hYH3m3SP2WrLikKbwjfB5x98q7h5czGHVK4L_vnbPekdtx2-trX3okztEIxHJzfHC0A7arYP6_FoNWBgpYw383VMCEtWCxVoSPCBf6lBsfIxFxf5lPL4D7Jt4-wK3ideh7rrVPSTqlASuuCrFH7mG8UJzy8BHvkOWBecFV-lQ55_Y7fbduALdvEnp1_c-kC51fd1N2_05s0XQr08_PL_IGu_hzg9pVO53JIz3oLuagOax1hsuReQc7AzisYFzePtzGwC6b5Ik4UDF4Vx5t4gRZQGfYXuYx54GHf5QAx9F8Xnntj5f0skYicwV12w2pS4oD4IAgqyct99OJSi9inqqLeRgSco-cSGcN44AK1qmuc2N_-pyqW3rMxxVPnom2yVe7pg2j9NTU-6GdX2jKP-ZY8u1lYQWo5fKWtkxZRu1iCeVET9O6gP380t9jLzZJ7qChXKdc2ltF13I1fft4OQmU99MsEirAweHqOL-qp7Ge8Ot1YZSwb6pvGwF5o9cK-9qyjmEV0gS4tu3c2MrwzWldVaAxzbvydIHBBw8LvSrhxcwZ6yrH4D0KDe42beCC8zvGY4ZBg-AsHQPFoS2p3E7TFG4XbKHrXBpQHi5gtwQF_hY0Esxrem0X9d21t51t7Sx0XvXpV0OrbjIrZvYyogtvLy96DPctJYoNkB1rC9RVVReuabJOr2fjJX7ZM7kb3KqK2Jc4E6k9Ft5NJsyEtb8YeIO02rNA6hiofoWcFzr-BA)**
 
@@ -73,7 +71,8 @@ link.
 
 ## Write your own
 
-An MMIX program has two parts, data then code, and hello has both:
+An MMIX program has two parts, data then code, and the hello program above
+has both:
 
 - `LOC Data_Segment` starts the data, and `GREG @` follows it so the code
   can reach the labels there. A string is a `BYTE` list ending in 0:
@@ -154,11 +153,13 @@ immediately instead of waiting for the debounce.
 
 ## Good to know
 
-- **New** and opening a shared link both ask first when there is different
-  work to lose.
+- Opening a shared link asks first when there is different work to lose.
 - A program can print, but `playmmix` has no keyboard input.
 
 ## Learn MMIX
+
+MMIX is the 64-bit RISC computer Donald Knuth designed for *The Art of
+Computer Programming*.
 
 - [Knuth's MMIX page](https://www-cs-faculty.stanford.edu/~knuth/mmix.html):
   the introduction, the Fascicle 1 tutorial and the instruction set.
@@ -205,8 +206,8 @@ Bug reports and pull requests are welcome; see
 `playmmix` uses [checksmix](https://github.com/jac18281828/checksmix) as its
 MMIX assembler and interpreter: instruction decoding, the register file and
 TRAP handling all live in your browser. `playmmix` calls only its public API
-(`MMixAssembler`, `MMix`) and builds the editor, the run/step controls and
-the machine-pane rendering around it.
+and builds the editor, the run/step controls and the machine-pane rendering
+around it.
 
 For a command-line debugger and `.mmo` object files, use
 [checksmix](https://github.com/jac18281828/checksmix).
