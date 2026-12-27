@@ -1,11 +1,8 @@
 # Contributing to `playmmix`
 
-Contributions are welcome: a bug report, a fix, a program that runs wrong or
-a whole feature. Keyboard input is open: MMIX programs in `playmmix` can
-print but cannot read `StdIn`, which first needs an input primitive in
-checksmix's `Host`.
+Bug reports, fixes and features are all welcome.
 
-## Pull requests
+## Make a pull request
 
 1. Fork the repo and branch from `main`.
 2. Add tests for anything that changes behavior.
@@ -13,76 +10,60 @@ checksmix's `Host`.
 4. Make the checks below pass.
 5. Open the pull request.
 
-`main` only ever fast-forwards. Rebase rather than merge.
+Every commit in this repo is required to maintain linear history. Always rebase
+your change, or we will rebase and force push it before merging. If the rebase
+causes a merge conflict, it may block your change.
 
-## Before you push
+## Run the checks
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
 cargo test
-trunk build --release
 ```
 
-The CDK stack that deploys the site has its own checks:
+GitHub runs these and a few more on your pull request.
 
-```sh
-bun install
-bun run build
-bun run test
-bun run cdk:synth
-```
+## Test your change
 
-Green on all of them, and green in CI, which runs the same set.
+Check that each new test fails when you break the code it covers. Tests must
+not use the network, the clock or files outside the repo.
 
-## Tests
+Keep logic that needs no browser API in plain functions, so `cargo test` can
+cover it. If you change the layout, check it in a browser at desktop and phone
+widths against `docs/layout-spec.md`.
 
-Add tests for behavior changes, and prove each one fails when its target
-breaks: break the code on purpose, watch the test go red, put it back. A
-vacuous test covers nothing. Tests are hermetic: no network, no files outside
-the checked-in tree, no clock.
+## Write your commits
 
-Keep logic that needs no browser API (Yew, `wasm-bindgen`, `web-sys`) in
-plain functions, so `cargo test` covers it on the host. Layout and CSS have
-no host test; check them in a browser at desktop and phone widths against
-`docs/layout-spec.md`.
+Use [Conventional Commits](https://www.conventionalcommits.org), such as
+`fix(control): …`.
 
-## Commits
+Please sign your commits. If you can't, say so in the pull request and the
+maintainer will sign them for you; you stay their author.
 
-[Conventional Commits](https://www.conventionalcommits.org), signed:
-`feat(header): …`, `fix(control): …`, `docs(readme): …`.
+## Match the style
 
-## Style
+Match the file you are in. Keep functions small, and choose names for what they
+mean, without type or namespace affixes. Return `Result` or `Option` rather
+than calling `unwrap` outside tests. Keep modules under about 1,500 lines of
+non-test code.
 
-The tree is `rustfmt` clean and `clippy` clean with warnings as errors.
-Otherwise match the file you are in: semantic names with no type or
-namespace affixes, small single-purpose functions, `Result` and `Option`
-rather than `unwrap` outside tests, and modules under about 1,500 lines.
-
-Ask in an issue before adding a dependency. Anything new must build for
+Ask in an issue before adding a dependency. It must build for
 `wasm32-unknown-unknown`.
 
-## Bug reports
+## Report a bug
 
-Open an issue with a summary, the steps to reproduce, what you expected and
-what you got.
+Open an issue that says what you did, what you expected and what you got. If a
+program assembles or runs wrong, click **Share** and paste the link into the
+issue.
 
-For a program that assembles or runs wrong, **the share link is the
-reproduction**. Click **Share**, paste the link into the issue and say what
-you expected the output, a register or the exit code to be.
+## Use an AI agent
 
-## Working with an AI agent
-
-`AGENTS.md` is the brief for AI agents working in this repo: the conventions
-at length and the completion gates. Point your agent at it.
+Point your agent at `AGENTS.md`, which holds the conventions and checks it must
+follow.
 
 ## License
 
 `playmmix` is distributed under the BSD 3-Clause License (`LICENSE.md`). By
 contributing you agree that your contributions are licensed under the same
 terms.
-
----
-
-Adapted from the open-source contribution guidelines for
-[Facebook's Draft](https://github.com/facebook/draft-js).
