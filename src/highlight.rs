@@ -1633,6 +1633,323 @@ mod tests {
             defines_main: false,
             assembles: true,
         },
+        HighlightCase {
+            line: "\tLOC @ align",
+            spans: &[(TokenKind::Keyword, "LOC"), (TokenKind::Comment, "align")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tTETRA -1 & #ff low",
+            spans: &[(TokenKind::Keyword, "TETRA"), (TokenKind::Comment, "low")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tBYTE &$2 number",
+            spans: &[
+                (TokenKind::Keyword, "BYTE"),
+                (TokenKind::Register, "$2"),
+                (TokenKind::Comment, "number"),
+            ],
+            defines_main: false,
+            assembles: false,
+        },
+        HighlightCase {
+            line: "\tOCTA ~0 | 1 << 4 ^ 0x2 all",
+            spans: &[(TokenKind::Keyword, "OCTA"), (TokenKind::Comment, "all")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tWYDE \"ab\" text",
+            spans: &[
+                (TokenKind::Keyword, "WYDE"),
+                (TokenKind::String, "\"ab\""),
+                (TokenKind::Comment, "text"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "2H\tSWYM; JMP 2B + 4 back",
+            spans: &[
+                (TokenKind::Label, "2H"),
+                (TokenKind::Keyword, "SWYM"),
+                (TokenKind::Keyword, "JMP"),
+                (TokenKind::Comment, "back"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5 // three",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "// three"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5 +3",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "+3"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,0x2 + 1 up",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "up"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tPREFIX :",
+            spans: &[(TokenKind::Keyword, "PREFIX")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5; Foo INCL $1,5",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Label, "Foo"),
+                (TokenKind::Keyword, "INCL"),
+                (TokenKind::Register, "$1"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5 - see 🎉",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "- see 🎉"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "x1\u{FE0F}\u{20E3} SWYM",
+            spans: &[
+                (TokenKind::Label, "x1\u{FE0F}\u{20E3}"),
+                (TokenKind::Keyword, "SWYM"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "✌🏽 SWYM",
+            spans: &[(TokenKind::Label, "✌🏽"), (TokenKind::Keyword, "SWYM")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tHALT% stop",
+            spans: &[(TokenKind::Keyword, "HALT"), (TokenKind::Comment, "% stop")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,(5 + 3 ) ok",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "ok"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,( 5 - $2 ) up",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Register, "$2"),
+                (TokenKind::Comment, "up"),
+            ],
+            defines_main: false,
+            assembles: false,
+        },
+        HighlightCase {
+            line: "\tLDA\t6,X(1: 3)",
+            spans: &[(TokenKind::Keyword, "LDA")],
+            defines_main: false,
+            assembles: false,
+        },
+        HighlightCase {
+            line: "\tLDA\t6,X(1:3) , 2",
+            spans: &[(TokenKind::Keyword, "LDA")],
+            defines_main: false,
+            assembles: false,
+        },
+        HighlightCase {
+            line: "\tSET $1,5\"a b\"",
+            spans: &[(TokenKind::Keyword, "SET"), (TokenKind::Register, "$1")],
+            defines_main: false,
+            assembles: false,
+        },
+        HighlightCase {
+            line: "\tSET $1,($2 + 3",
+            spans: &[(TokenKind::Keyword, "SET"), (TokenKind::Register, "$1")],
+            defines_main: false,
+            assembles: false,
+        },
+        HighlightCase {
+            line: "\tSET $1,Foo:Bar + 1",
+            spans: &[(TokenKind::Keyword, "SET"), (TokenKind::Register, "$1")],
+            defines_main: false,
+            assembles: false,
+        },
+        HighlightCase {
+            line: "\tSET $1,5, // x",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "// x"),
+            ],
+            defines_main: false,
+            assembles: false,
+        },
+        HighlightCase {
+            line: "\tSET $1,+$2 one",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Register, "$2"),
+                (TokenKind::Comment, "one"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,8 >> 1 * 3 / 2 up",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "up"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,1//2>>60 + 3 up",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "up"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tTETRA \"ab\" text",
+            spans: &[
+                (TokenKind::Keyword, "TETRA"),
+                (TokenKind::String, "\"ab\""),
+                (TokenKind::Comment, "text"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tOCTA \"ab\" text",
+            spans: &[
+                (TokenKind::Keyword, "OCTA"),
+                (TokenKind::String, "\"ab\""),
+                (TokenKind::Comment, "text"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "👩\u{200D}❤\u{200D}👨 SWYM",
+            spans: &[
+                (TokenKind::Label, "👩\u{200D}❤\u{200D}👨"),
+                (TokenKind::Keyword, "SWYM"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F} SWYM",
+            spans: &[
+                (
+                    TokenKind::Label,
+                    "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+                ),
+                (TokenKind::Keyword, "SWYM"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1, (5 % 3) ok",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "ok"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5 - note 2 self",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "- note 2 self"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1, a words",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "words"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5x; SWYM",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Keyword, "SWYM"),
+            ],
+            defines_main: false,
+            assembles: false,
+        },
+        HighlightCase {
+            line: "\tSET $1, :a up",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "up"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "x:y SWYM",
+            spans: &[(TokenKind::Label, "x:y"), (TokenKind::Keyword, "SWYM")],
+            defines_main: false,
+            assembles: true,
+        },
     ];
 
     /// A program that holds `line`, the symbols the rows name and, unless
