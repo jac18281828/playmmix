@@ -1,25 +1,35 @@
-//! Line tokenizer backing the editor's highlight overlay. Cosmetic only —
-//! a lightweight per-line scan, not a reuse of checksmix's `pest` grammar
-//! (`$CHECKSMIX/src/mmixal.pest` is read-only reference for rule names). MMIX
-//! source has no multi-line constructs (no block comments, no multi-line
-//! strings), so each line classifies independently of its neighbors.
+//! Line tokenizer backing the editor's highlight overlay. Cosmetic only: a
+//! per-line lexical scan that reads lines as checksmix 1.0.0 does, with no
+//! symbol table. MMIX source has no multi-line constructs, so each line
+//! classifies on its own. `$CHECKSMIX/src/mmixal.pest` names the rules.
 //!
-//! `classify`'s line model, checksmix 0.3.13: a line whose first character
-//! isn't a blank, an ASCII letter, digit, `:` or `_` is a comment in full.
-//! Otherwise the line is one or more `;`-separated statements, each LABEL,
-//! OP, EXPR, then a remark. LABEL exists only where the statement starts in
-//! column 1 or directly after `;`, and only when the first word there isn't
-//! a keyword; an indented statement has no LABEL, so its first word is OP.
-//! A statement whose first non-blank character isn't a letter, digit, `:`
-//! or `_` is itself a remark. EXPR runs from OP to the first blank outside
-//! a string, character constant or parenthesized group -- except a blank
-//! run touching a comma, which stays inside -- styling only the strings,
-//! character constants and registers it holds. The remaining text, up to
-//! `;` or the end of the line, is a remark; one opening with `%` swallows
-//! any `;` and runs to the end of the line instead.
+//! * A statement opens with a name, an ASCII digit or `:`. Anything else
+//!   there, `;` included, opens a comment.
+//! * A name holds letters of any language, emoji, digits, `_`, `:` and the
+//!   characters that join them.
+//! * A statement is LABEL, OP and operands. LABEL exists only in column 1 or
+//!   after `;`, and only when the first word there is no keyword.
+//! * The operand field is the comma-separated list of the longest expressions
+//!   that stand there: data expressions, strings included, for the data
+//!   directives and for an unknown or missing operation, a prefix for
+//!   `PREFIX`, and none for `HALT` and `ESPEC`. A group is part of it only
+//!   when complete. Strings, character constants and registers are styled
+//!   within it.
+//! * A `;` straight after the operands or a lone label, blanks allowed, starts
+//!   another statement.
+//! * A comment starts at the first nonblank after a blank that the operand
+//!   field cannot cross, and at a `%` where the field would start. It runs to
+//!   the end of the line. Text that touches the field stays unstyled.
+//! * After an operator with blanks on both sides, a name with words after it
+//!   opens a comment.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
+
+use pest::unicode::{
+    DEFAULT_IGNORABLE_CODE_POINT, EMOJI_MODIFIER, EMOJI_PRESENTATION, EXTENDED_PICTOGRAPHIC,
+    XID_CONTINUE, XID_START,
+};
 
 /// One highlighted category, each backed by its own CSS class so tests and
 /// styling can target them independently (`playmmix-s3-editor-pane.md` §1).
@@ -116,43 +126,140 @@ fn is_keyword(word: &str) -> bool {
     KEYWORDS.contains(word)
 }
 
-/// A symbol character: a label, mnemonic or directive name may hold ASCII
-/// letters, digits, `_` and `:` anywhere (`:Main`, `Foo:Bar`); a `.` never
-/// starts or continues one.
-fn is_symbol_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == ':'
-}
-
 fn is_blank(c: char) -> bool {
     c == ' ' || c == '\t'
+}
+
+type Chars = [(usize, char)];
+
+fn char_at(chars: &Chars, i: usize) -> Option<char> {
+    chars.get(i).map(|&(_, c)| c)
 }
 
 /// The byte offset `chars[idx]` starts at, or `line_len` past the last
 /// character -- so a scan that walked off the end of `chars` still yields a
 /// valid span end.
-fn byte_at(chars: &[(usize, char)], idx: usize, line_len: usize) -> usize {
+fn byte_at(chars: &Chars, idx: usize, line_len: usize) -> usize {
     chars.get(idx).map(|&(b, _)| b).unwrap_or(line_len)
 }
 
+/// Styles the characters from `start` up to `end`.
+fn push_span(
+    spans: &mut Vec<Span>,
+    chars: &Chars,
+    start: usize,
+    end: usize,
+    line_len: usize,
+    kind: TokenKind,
+) {
+    spans.push(Span {
+        start: byte_at(chars, start, line_len),
+        end: byte_at(chars, end, line_len),
+        kind,
+    });
+}
+
 /// The first index at or after `i` that isn't blank (or `chars.len()`).
-fn skip_blanks(chars: &[(usize, char)], i: usize) -> usize {
-    let n = chars.len();
-    let mut i = i;
-    while i < n && is_blank(chars[i].1) {
+fn skip_blanks(chars: &Chars, mut i: usize) -> usize {
+    while char_at(chars, i).is_some_and(is_blank) {
         i += 1;
     }
     i
 }
 
-/// The end index (into `chars`) of the maximal run of symbol characters
-/// starting at `i`.
-fn scan_word(chars: &[(usize, char)], i: usize) -> usize {
-    let n = chars.len();
-    let mut i = i;
-    while i < n && is_symbol_char(chars[i].1) {
-        i += 1;
+/// Whether the character at `i` shows as a colour picture.
+fn is_emoji(chars: &Chars, i: usize) -> bool {
+    char_at(chars, i).is_some_and(|c| {
+        EMOJI_PRESENTATION(c)
+            || EXTENDED_PICTOGRAPHIC(c)
+                && char_at(chars, i + 1)
+                    .is_some_and(|next| next == '\u{FE0F}' || EMOJI_MODIFIER(next))
+    })
+}
+
+/// The end of the joiners at `i`, the invisible characters that extend a
+/// visible one outside ASCII.
+fn joiners_end(chars: &Chars, mut i: usize) -> usize {
+    loop {
+        match (char_at(chars, i), char_at(chars, i + 1)) {
+            (Some('\u{200D}'), Some(next)) if EXTENDED_PICTOGRAPHIC(next) => i += 2,
+            (Some('\u{E0020}'..='\u{E007F}'), _) => i += 1,
+            (Some(c), _) if DEFAULT_IGNORABLE_CODE_POINT(c) && XID_CONTINUE(c) => i += 1,
+            _ => return i,
+        }
     }
-    i
+}
+
+/// The end of the character that starts a name at `i`, its joiners included.
+fn name_start_end(chars: &Chars, i: usize) -> Option<usize> {
+    let c = char_at(chars, i)?;
+    if c.is_ascii() {
+        return (c.is_ascii_alphabetic() || c == '_').then_some(i + 1);
+    }
+    let starts = !DEFAULT_IGNORABLE_CODE_POINT(c) && (XID_START(c) || is_emoji(chars, i));
+    starts.then(|| joiners_end(chars, i + 1))
+}
+
+/// The end of the character that continues a name at `i`, its joiners
+/// included.
+fn name_continue_end(chars: &Chars, i: usize) -> Option<usize> {
+    let c = char_at(chars, i)?;
+    if c.is_ascii() {
+        return (c.is_ascii_alphanumeric() || c == '_').then_some(i + 1);
+    }
+    if c == '\u{FE0F}' && char_at(chars, i + 1) == Some('\u{20E3}') {
+        return Some(joiners_end(chars, i + 2));
+    }
+    let continues = !DEFAULT_IGNORABLE_CODE_POINT(c)
+        && (XID_CONTINUE(c) || c == '\u{20E3}' || is_emoji(chars, i));
+    continues.then(|| joiners_end(chars, i + 1))
+}
+
+/// The end of the name at `i`, colons aside.
+fn name_end(chars: &Chars, i: usize) -> Option<usize> {
+    let mut end = name_start_end(chars, i)?;
+    while let Some(next) = name_continue_end(chars, end) {
+        end = next;
+    }
+    Some(end)
+}
+
+/// The end of the symbol at `i`: names joined by `:`, a leading one allowed.
+fn symbol_end(chars: &Chars, i: usize) -> Option<usize> {
+    let mut end = name_end(chars, i + usize::from(char_at(chars, i) == Some(':')))?;
+    while char_at(chars, end) == Some(':')
+        && let Some(next) = name_end(chars, end + 1)
+    {
+        end = next;
+    }
+    Some(end)
+}
+
+/// The end of the first character of a statement at `i`: a name's, an ASCII
+/// digit or `:`.
+fn statement_opening_end(chars: &Chars, i: usize) -> Option<usize> {
+    match char_at(chars, i)? {
+        c if c.is_ascii_digit() || c == ':' => Some(i + 1),
+        _ => name_start_end(chars, i),
+    }
+}
+
+/// The end of the names and `:`s that carry on from `end`.
+fn qualified_end(chars: &Chars, mut end: usize) -> usize {
+    loop {
+        match char_at(chars, end) {
+            Some(':') => end += 1,
+            _ => match name_continue_end(chars, end) {
+                Some(next) => end = next,
+                None => return end,
+            },
+        }
+    }
+}
+
+/// The end of the label or operation word at `i`, a `:` anywhere included.
+fn word_end(chars: &Chars, i: usize) -> Option<usize> {
+    statement_opening_end(chars, i).map(|end| qualified_end(chars, end))
 }
 
 /// `Keyword` when `word` names one, `UnknownMnemonic` otherwise -- the OP
@@ -165,145 +272,289 @@ fn op_kind(word: &str) -> TokenKind {
     }
 }
 
-/// LABEL, then OP, for the statement starting at `i` (already known to open
-/// on a symbol character). A keyword word is OP with no LABEL; otherwise,
-/// where `label_eligible`, the word is LABEL and the next word, if any, is
-/// OP. Pushes whichever spans apply and returns the index just past the
-/// last field found, and OP's own text (for `scan_expr`'s `ESPEC` check).
-fn scan_label_and_op<'a>(
-    spans: &mut Vec<Span>,
-    line: &'a str,
-    chars: &[(usize, char)],
-    i: usize,
-    line_len: usize,
-    label_eligible: bool,
-) -> (usize, Option<&'a str>) {
-    let first_word_end = scan_word(chars, i);
-    let first_word_start_byte = chars[i].0;
-    let first_word_end_byte = byte_at(chars, first_word_end, line_len);
-    let first_word = &line[first_word_start_byte..first_word_end_byte];
+/// What an operation reads as its operands.
+#[derive(Clone, Copy)]
+enum Operands {
+    Expressions,
+    Data,
+    Prefix,
+    Absent,
+}
 
-    if label_eligible && !is_keyword(first_word) {
-        spans.push(Span {
-            start: first_word_start_byte,
-            end: first_word_end_byte,
-            kind: TokenKind::Label,
-        });
-        let after_label = skip_blanks(chars, first_word_end);
-        if after_label < chars.len() && is_symbol_char(chars[after_label].1) {
-            let op_word_end = scan_word(chars, after_label);
-            let op_word_start_byte = chars[after_label].0;
-            let op_word_end_byte = byte_at(chars, op_word_end, line_len);
-            let op_word = &line[op_word_start_byte..op_word_end_byte];
-            spans.push(Span {
-                start: op_word_start_byte,
-                end: op_word_end_byte,
-                kind: op_kind(op_word),
-            });
-            return (op_word_end, Some(op_word));
-        }
-        (after_label, None)
-    } else {
-        spans.push(Span {
-            start: first_word_start_byte,
-            end: first_word_end_byte,
-            kind: op_kind(first_word),
-        });
-        (first_word_end, Some(first_word))
+fn operands_of(op_word: Option<&str>) -> Operands {
+    match op_word {
+        Some("HALT" | "ESPEC") => Operands::Absent,
+        Some("PREFIX") => Operands::Prefix,
+        Some("BYTE" | "WYDE" | "TETRA" | "OCTA") => Operands::Data,
+        Some(word) if is_keyword(word) => Operands::Expressions,
+        _ => Operands::Data,
     }
 }
 
-/// EXPR: the field after OP, ending at the first blank outside a string,
-/// character constant or parenthesized group -- except a blank run touching
-/// a comma, which stays inside -- styling only the strings, character
-/// constants and registers it holds. Returns the index just past EXPR.
-/// `ESPEC` takes no EXPR at all, and a `%` where EXPR would otherwise start
-/// is an empty EXPR immediately followed by a remark; either way this
-/// returns `i` unchanged, leaving the remark to the caller's own step.
-fn scan_expr(
+/// The smallest piece of an expression.
+enum Atom {
+    Name,
+    Value,
+    Char,
+    String,
+}
+
+impl Atom {
+    fn kind(&self) -> Option<TokenKind> {
+        match self {
+            Atom::Char => Some(TokenKind::Char),
+            Atom::String => Some(TokenKind::String),
+            Atom::Name | Atom::Value => None,
+        }
+    }
+}
+
+fn digits_end(chars: &Chars, mut i: usize, is_digit: fn(&char) -> bool) -> usize {
+    while char_at(chars, i).is_some_and(|c| is_digit(&c)) {
+        i += 1;
+    }
+    i
+}
+
+/// The end of the hexadecimal digits at `i`, when there are any.
+fn hex_end(chars: &Chars, i: usize) -> Option<usize> {
+    let end = digits_end(chars, i, char::is_ascii_hexdigit);
+    (end > i).then_some(end)
+}
+
+/// The end of the number or local reference at `i`, an ASCII digit.
+fn number_end(chars: &Chars, i: usize) -> usize {
+    if char_at(chars, i) == Some('0')
+        && matches!(char_at(chars, i + 1), Some('x' | 'X'))
+        && let Some(end) = hex_end(chars, i + 2)
+    {
+        return end;
+    }
+    if matches!(char_at(chars, i + 1), Some('B' | 'F')) && name_continue_end(chars, i + 2).is_none()
+    {
+        return i + 2;
+    }
+    digits_end(chars, i, char::is_ascii_digit)
+}
+
+/// The atom at `i` and its end. A string is an atom only in `data`.
+fn atom_at(chars: &Chars, i: usize, data: bool) -> Option<(Atom, usize)> {
+    match char_at(chars, i)? {
+        '@' => Some((Atom::Value, i + 1)),
+        '\'' => (char_at(chars, i + 2) == Some('\'')).then_some((Atom::Char, i + 3)),
+        '"' if data => {
+            let length = chars[i + 1..].iter().position(|&(_, c)| c == '"')?;
+            Some((Atom::String, i + length + 2))
+        }
+        '#' => hex_end(chars, i + 1).map(|end| (Atom::Value, end)),
+        c if c.is_ascii_digit() => Some((Atom::Value, number_end(chars, i))),
+        _ => symbol_end(chars, i).map(|end| (Atom::Name, end)),
+    }
+}
+
+/// The end of the binary operator at `i`.
+fn operator_end(chars: &Chars, i: usize) -> Option<usize> {
+    match (char_at(chars, i)?, char_at(chars, i + 1)) {
+        ('/', Some('/')) | ('<', Some('<')) | ('>', Some('>')) => Some(i + 2),
+        ('*' | '/' | '%' | '&' | '+' | '-' | '|' | '^', _) => Some(i + 1),
+        _ => None,
+    }
+}
+
+fn is_unary_operator(c: char) -> bool {
+    matches!(c, '+' | '-' | '~' | '$' | '&')
+}
+
+/// Where the next operand starts when an operator links it to the one ending
+/// at `i`, and whether the operator stands between blanks. Inside a group
+/// blanks are free; outside, an operator takes them on both sides or neither,
+/// and `%` and `//` take none.
+fn link_at(chars: &Chars, i: usize, grouped: bool) -> Option<(usize, bool)> {
+    let at = skip_blanks(chars, i);
+    let end = operator_end(chars, at)?;
+    let next = skip_blanks(chars, end);
+    if grouped {
+        return Some((next, false));
+    }
+    if at == i {
+        return Some((end, false));
+    }
+    let comment_opener = matches!(
+        (char_at(chars, at), char_at(chars, at + 1)),
+        (Some('%'), _) | (Some('/'), Some('/'))
+    );
+    (!comment_opener && next > end).then_some((next, true))
+}
+
+/// Whether the text at `i` opens with words: a visible letter or digit of any
+/// script, `_` or an emoji.
+fn opens_with_words(chars: &Chars, i: usize) -> bool {
+    char_at(chars, i).is_some_and(|c| c.is_alphanumeric() && !DEFAULT_IGNORABLE_CODE_POINT(c))
+        || name_start_end(chars, i).is_some()
+}
+
+/// Passes the unary operators and opening parentheses at `i`, styling the
+/// registers among them and counting the groups they open into `depth`.
+fn scan_openers(
     spans: &mut Vec<Span>,
-    chars: &[(usize, char)],
-    i: usize,
+    chars: &Chars,
+    mut i: usize,
     line_len: usize,
-    op_word: Option<&str>,
+    depth: &mut usize,
 ) -> usize {
-    let n = chars.len();
-    if op_word == Some("ESPEC") || (i < n && chars[i].1 == '%') {
-        return i;
+    while let Some(c) = char_at(chars, i)
+        && (is_unary_operator(c) || c == '(')
+    {
+        if c == '(' {
+            *depth += 1;
+        }
+        let register_end = digits_end(chars, i + 1, char::is_ascii_digit);
+        if c == '$' && register_end > i + 1 {
+            push_span(spans, chars, i, register_end, line_len, TokenKind::Register);
+        }
+        i += 1;
+        if *depth > 0 {
+            i = skip_blanks(chars, i);
+        }
+    }
+    i
+}
+
+/// Passes the parentheses at `i` that close the groups counted in `depth`.
+fn close_groups(chars: &Chars, mut i: usize, depth: &mut usize) -> usize {
+    while *depth > 0 && char_at(chars, skip_blanks(chars, i)) == Some(')') {
+        i = skip_blanks(chars, i) + 1;
+        *depth -= 1;
+    }
+    i
+}
+
+/// The end of the longest expression at `i`, styling the strings, character
+/// constants and registers it holds, or `None` where no expression starts.
+/// A group counts only when complete, and a name with words after it ends the
+/// expression before an operator that stands between blanks.
+fn scan_expression(
+    spans: &mut Vec<Span>,
+    chars: &Chars,
+    mut i: usize,
+    line_len: usize,
+    data: bool,
+) -> Option<usize> {
+    let mut depth = 0;
+    let mut spaced = false;
+    let mut end = None;
+    let mut kept = spans.len();
+
+    loop {
+        i = scan_openers(spans, chars, i, line_len, &mut depth);
+        let Some((atom, atom_end)) = atom_at(chars, i, data) else {
+            break;
+        };
+        if depth == 0
+            && spaced
+            && matches!(atom, Atom::Name)
+            && opens_with_words(chars, skip_blanks(chars, atom_end))
+        {
+            break;
+        }
+        if let Some(kind) = atom.kind() {
+            push_span(spans, chars, i, atom_end, line_len, kind);
+        }
+        i = close_groups(chars, atom_end, &mut depth);
+        if depth == 0 {
+            end = Some(i);
+            kept = spans.len();
+        }
+        let Some((next, between_blanks)) = link_at(chars, i, depth > 0) else {
+            break;
+        };
+        spaced = between_blanks;
+        i = next;
     }
 
-    let mut i = i;
-    let mut paren_depth = 0u32;
-    'expr: while i < n {
+    spans.truncate(kept);
+    end
+}
+
+/// The end of the prefix at `i`, the text `PREFIX` takes.
+fn prefix_end(chars: &Chars, i: usize) -> Option<usize> {
+    let opening_end = match char_at(chars, i)? {
+        ':' => i + 1,
+        _ => name_start_end(chars, i)?,
+    };
+    Some(qualified_end(chars, opening_end))
+}
+
+fn scan_operand(
+    spans: &mut Vec<Span>,
+    chars: &Chars,
+    i: usize,
+    line_len: usize,
+    operands: Operands,
+) -> Option<usize> {
+    match operands {
+        Operands::Absent => None,
+        Operands::Prefix => prefix_end(chars, i),
+        Operands::Expressions => scan_expression(spans, chars, i, line_len, false),
+        Operands::Data => scan_expression(spans, chars, i, line_len, true),
+    }
+}
+
+/// The end of the operand field at `i`: comma-separated operands, blanks
+/// beside a comma included. A comma that no operand follows belongs to the
+/// field only where it touches the operand before it. `None` where no operand
+/// starts.
+fn scan_field(
+    spans: &mut Vec<Span>,
+    chars: &Chars,
+    i: usize,
+    line_len: usize,
+    operands: Operands,
+) -> Option<usize> {
+    let mut end = scan_operand(spans, chars, i, line_len, operands)?;
+    loop {
+        let comma = skip_blanks(chars, end);
+        if char_at(chars, comma) != Some(',') {
+            return Some(end);
+        }
+        let next = skip_blanks(chars, comma + 1);
+        match scan_operand(spans, chars, next, line_len, operands) {
+            Some(operand_end) => end = operand_end,
+            None => return Some(if comma == end { comma + 1 } else { end }),
+        }
+    }
+}
+
+/// The end of the text at `i` that touches a statement: the first `;`, or the
+/// first blank outside a string, character constant or group that touches no
+/// comma.
+fn touching_end(chars: &Chars, mut i: usize) -> usize {
+    let n = chars.len();
+    let mut depth = 0usize;
+    while i < n {
         match chars[i].1 {
-            ';' => break 'expr,
-            '"' => {
-                let start_byte = chars[i].0;
-                i += 1;
-                let mut end = line_len;
-                while i < n {
-                    if chars[i].1 == '"' {
-                        end = byte_at(chars, i + 1, line_len);
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                spans.push(Span {
-                    start: start_byte,
-                    end,
-                    kind: TokenKind::String,
-                });
-            }
-            '\'' => {
-                // A character constant is quote, one character (possibly a
-                // quote itself), quote: always exactly three characters.
-                // 0.3.13's grammar has no backslash escape.
-                if i + 2 < n && chars[i + 2].1 == '\'' {
-                    spans.push(Span {
-                        start: chars[i].0,
-                        end: byte_at(chars, i + 3, line_len),
-                        kind: TokenKind::Char,
-                    });
-                    i += 3;
-                } else {
-                    i += 1;
-                }
-            }
+            ';' => break,
+            '"' => match chars[i + 1..].iter().position(|&(_, c)| c == '"') {
+                Some(length) => i += length + 2,
+                None => return n,
+            },
+            '\'' if char_at(chars, i + 2) == Some('\'') => i += 3,
             '(' => {
-                paren_depth += 1;
+                depth += 1;
                 i += 1;
             }
             ')' => {
-                paren_depth = paren_depth.saturating_sub(1);
+                depth = depth.saturating_sub(1);
                 i += 1;
             }
-            '$' => {
-                let start_byte = chars[i].0;
-                let mut j = i + 1;
-                while j < n && chars[j].1.is_ascii_digit() {
-                    j += 1;
+            c if is_blank(c) && depth == 0 => {
+                let next = skip_blanks(chars, i);
+                let beside_comma =
+                    i > 0 && chars[i - 1].1 == ',' || char_at(chars, next) == Some(',');
+                if !beside_comma {
+                    break;
                 }
-                if j > i + 1 {
-                    spans.push(Span {
-                        start: start_byte,
-                        end: byte_at(chars, j, line_len),
-                        kind: TokenKind::Register,
-                    });
-                    i = j;
-                } else {
-                    i += 1;
-                }
-            }
-            c if is_blank(c) && paren_depth == 0 => {
-                let prev_is_comma = i > 0 && chars[i - 1].1 == ',';
-                let k = skip_blanks(chars, i);
-                let next_is_comma = k < n && chars[k].1 == ',';
-                if prev_is_comma || next_is_comma {
-                    i = k;
-                } else {
-                    break 'expr;
-                }
+                i = next;
             }
             _ => i += 1,
         }
@@ -311,31 +562,82 @@ fn scan_expr(
     i
 }
 
-/// The remark starting at `i` (`i < chars.len()`): one opening with `%` is a
-/// comment to the end of the line, swallowing any `;`; otherwise it runs up
-/// to the next `;` (exclusive). Returns the index just past a consumed `;`,
-/// or `chars.len()` once nothing remains on the line.
-fn scan_remark(spans: &mut Vec<Span>, chars: &[(usize, char)], i: usize, line_len: usize) -> usize {
-    let n = chars.len();
-    let start = chars[i].0;
-    if chars[i].1 == '%' {
-        spans.push(Span {
-            start,
-            end: line_len,
-            kind: TokenKind::Comment,
-        });
-        return n;
+fn push_comment(spans: &mut Vec<Span>, chars: &Chars, i: usize, line_len: usize) {
+    push_span(spans, chars, i, chars.len(), line_len, TokenKind::Comment);
+}
+
+/// LABEL, where `label_eligible` and the first word is no keyword, then OP,
+/// for the statement that opens at `i`. Returns the index just past the last
+/// of them, and OP's text. `None` where no statement opens.
+fn scan_label_and_op<'a>(
+    spans: &mut Vec<Span>,
+    line: &'a str,
+    chars: &Chars,
+    i: usize,
+    label_eligible: bool,
+) -> Option<(usize, Option<&'a str>)> {
+    let line_len = line.len();
+    let text = |start, end| &line[byte_at(chars, start, line_len)..byte_at(chars, end, line_len)];
+    let first_end = word_end(chars, i)?;
+    let first_word = text(i, first_end);
+
+    if !label_eligible || is_keyword(first_word) {
+        let kind = op_kind(first_word);
+        push_span(spans, chars, i, first_end, line_len, kind);
+        return Some((first_end, Some(first_word)));
     }
-    let mut j = i;
-    while j < n && chars[j].1 != ';' {
-        j += 1;
+
+    push_span(spans, chars, i, first_end, line_len, TokenKind::Label);
+    let op_start = skip_blanks(chars, first_end);
+    let Some(op_end) = word_end(chars, op_start) else {
+        return Some((first_end, None));
+    };
+    let op_word = text(op_start, op_end);
+    push_span(spans, chars, op_start, op_end, line_len, op_kind(op_word));
+    Some((op_end, Some(op_word)))
+}
+
+/// Classifies the statement at `start` and what follows it. Returns where the
+/// next statement starts, just past its `;`, or `None` once the line is
+/// done.
+fn scan_statement(
+    spans: &mut Vec<Span>,
+    line: &str,
+    chars: &Chars,
+    start: usize,
+    label_eligible: bool,
+) -> Option<usize> {
+    let line_len = line.len();
+    let i = skip_blanks(chars, start);
+    if i >= chars.len() {
+        return None;
     }
-    spans.push(Span {
-        start,
-        end: byte_at(chars, j, line_len),
-        kind: TokenKind::Comment,
-    });
-    if j < n { j + 1 } else { n }
+    let Some((head_end, op_word)) = scan_label_and_op(spans, line, chars, i, label_eligible) else {
+        push_comment(spans, chars, i, line_len);
+        return None;
+    };
+
+    let field_start = skip_blanks(chars, head_end);
+    let field_end = scan_field(spans, chars, field_start, line_len, operands_of(op_word));
+    let end = field_end.unwrap_or(head_end);
+    let at = skip_blanks(chars, end);
+    match char_at(chars, at)? {
+        ';' => Some(at + 1),
+        c if at > end || c == '%' && field_end.is_none() => {
+            push_comment(spans, chars, at, line_len);
+            None
+        }
+        _ => {
+            let after = skip_blanks(chars, touching_end(chars, at));
+            match char_at(chars, after)? {
+                ';' => Some(after + 1),
+                _ => {
+                    push_comment(spans, chars, after, line_len);
+                    None
+                }
+            }
+        }
+    }
 }
 
 /// Classify one line of MMIX source into highlighted spans. Byte offsets are
@@ -343,71 +645,13 @@ fn scan_remark(spans: &mut Vec<Span>, chars: &[(usize, char)], i: usize, line_le
 /// order.
 pub fn classify(line: &str) -> Vec<Span> {
     let chars: Vec<(usize, char)> = line.char_indices().collect();
-    let n = chars.len();
-    let line_len = line.len();
-    if n == 0 {
-        return Vec::new();
-    }
-
-    // Whole-line comment: the line's own first character decides this once,
-    // never re-checked per statement.
-    let first_char = chars[0].1;
-    if !(is_blank(first_char) || is_symbol_char(first_char)) {
-        return vec![Span {
-            start: 0,
-            end: line_len,
-            kind: TokenKind::Comment,
-        }];
-    }
-
+    let indented = chars.first().is_some_and(|&(_, c)| is_blank(c));
     let mut spans = Vec::new();
-    let mut i = 0usize;
-    let mut first_statement = true;
-
-    while i < n {
-        // LABEL exists only where this statement starts in column 1 of the
-        // line (the first statement, undented) or directly after `;`
-        // (every later statement, with or without blanks).
-        let label_eligible = if first_statement {
-            !is_blank(chars[0].1)
-        } else {
-            true
-        };
-        first_statement = false;
-
-        i = skip_blanks(&chars, i);
-        if i >= n {
-            break;
-        }
-        if chars[i].1 == ';' {
-            i += 1;
-            continue;
-        }
-
-        // A statement whose first non-blank character isn't a symbol start
-        // is itself a remark.
-        if !is_symbol_char(chars[i].1) {
-            i = scan_remark(&mut spans, &chars, i, line_len);
-            continue;
-        }
-
-        let (after_op, op_word) =
-            scan_label_and_op(&mut spans, line, &chars, i, line_len, label_eligible);
-        i = skip_blanks(&chars, after_op);
-
-        i = scan_expr(&mut spans, &chars, i, line_len, op_word);
-        i = skip_blanks(&chars, i);
-
-        if i < n && chars[i].1 == ';' {
-            i += 1;
-            continue;
-        }
-        if i >= n {
-            break;
-        }
-        i = scan_remark(&mut spans, &chars, i, line_len);
+    let mut next = Some(0);
+    while let Some(start) = next {
+        let label_eligible = start > 0 || !indented;
+        next = scan_statement(&mut spans, line, &chars, start, label_eligible);
     }
-
     spans
 }
 
@@ -680,8 +924,8 @@ mod tests {
         assembles: bool,
     }
 
-    /// One row per line this module classifies, each measured against the
-    /// checksmix 0.3.13 CLI. `BSPEC` and `ESPEC` are covered by
+    /// One row per line this module classifies, each measured against
+    /// checksmix 1.0.0. `BSPEC` and `ESPEC` are covered by
     /// `bspec_and_espec_are_keywords` below.
     const HIGHLIGHT_CASES: &[HighlightCase] = &[
         // H1
@@ -703,9 +947,7 @@ mod tests {
                 (TokenKind::Label, "Main"),
                 (TokenKind::Keyword, "SETL"),
                 (TokenKind::Register, "$1"),
-                (TokenKind::Comment, "note % x"),
-                (TokenKind::Keyword, "INCL"),
-                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "note % x; INCL $1,5"),
             ],
             defines_main: true,
             assembles: true,
@@ -893,9 +1135,7 @@ mod tests {
                 (TokenKind::Label, "Main"),
                 (TokenKind::Keyword, "SETL"),
                 (TokenKind::Register, "$1"),
-                (TokenKind::Comment, "#zz"),
-                (TokenKind::Keyword, "INCL"),
-                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "#zz; INCL $1,5"),
             ],
             defines_main: true,
             assembles: true,
@@ -933,13 +1173,321 @@ mod tests {
             defines_main: true,
             assembles: true,
         },
+        HighlightCase {
+            line: "  ; SET $1,5",
+            spans: &[(TokenKind::Comment, "; SET $1,5")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "→x SET $1,5",
+            spans: &[(TokenKind::Comment, "→x SET $1,5")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "❤ SET $1,5",
+            spans: &[(TokenKind::Comment, "❤ SET $1,5")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "döngü SET $1,5",
+            spans: &[
+                (TokenKind::Label, "döngü"),
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "循环\tSET\t$1,5",
+            spans: &[
+                (TokenKind::Label, "循环"),
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "👩\u{200D}💻 SET $1,5",
+            spans: &[
+                (TokenKind::Label, "👩\u{200D}💻"),
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "❤\u{FE0F} SET $1,5",
+            spans: &[
+                (TokenKind::Label, "❤\u{FE0F}"),
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5 load five; SET $2,6",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "load five; SET $2,6"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5 ;; SET $2,6",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "; SET $2,6"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5 ; SET $2,6",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$2"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "Loop // top; SET $2,6",
+            spans: &[
+                (TokenKind::Label, "Loop"),
+                (TokenKind::Comment, "// top; SET $2,6"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "Loop # top",
+            spans: &[(TokenKind::Label, "Loop"), (TokenKind::Comment, "# top")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "Loop ; SET $1,5",
+            spans: &[
+                (TokenKind::Label, "Loop"),
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "SETUP - note",
+            spans: &[(TokenKind::Label, "SETUP"), (TokenKind::Comment, "- note")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "Loop → top",
+            spans: &[(TokenKind::Label, "Loop"), (TokenKind::Comment, "→ top")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tHALT 5 words",
+            spans: &[
+                (TokenKind::Keyword, "HALT"),
+                (TokenKind::Comment, "5 words"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tPOP - 3",
+            spans: &[(TokenKind::Keyword, "POP"), (TokenKind::Comment, "- 3")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tTRAP // x",
+            spans: &[(TokenKind::Keyword, "TRAP"), (TokenKind::Comment, "// x")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,1 + $2",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Register, "$2"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,2 + 3 % sum",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "% sum"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5 - done here",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "- done here"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5 +",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "+"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,(5 & Base) ok",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "ok"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5 - (see below)",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "- (see below)"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5 - (3) words",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "words"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tBYTE \"é\" + 1 rest",
+            spans: &[
+                (TokenKind::Keyword, "BYTE"),
+                (TokenKind::String, r#""é""#),
+                (TokenKind::Comment, "rest"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tBYTE \"a;b % c // d\" text",
+            spans: &[
+                (TokenKind::Keyword, "BYTE"),
+                (TokenKind::String, r#""a;b % c // d""#),
+                (TokenKind::Comment, "text"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,5 - \"see\"",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, r#"- "see""#),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tTRAP 0, Halt, 0 done",
+            spans: &[(TokenKind::Keyword, "TRAP"), (TokenKind::Comment, "done")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tBYTE 1 + , 2",
+            spans: &[(TokenKind::Keyword, "BYTE"), (TokenKind::Comment, "+ , 2")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,a - b",
+            spans: &[(TokenKind::Keyword, "SET"), (TokenKind::Register, "$1")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tSET $1,a - b then",
+            spans: &[
+                (TokenKind::Keyword, "SET"),
+                (TokenKind::Register, "$1"),
+                (TokenKind::Comment, "- b then"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tPREFIX Foo: note",
+            spans: &[(TokenKind::Keyword, "PREFIX"), (TokenKind::Comment, "note")],
+            defines_main: false,
+            assembles: true,
+        },
+        HighlightCase {
+            line: "\tLDA\t6,X(1:3)",
+            spans: &[(TokenKind::Keyword, "LDA")],
+            defines_main: false,
+            assembles: false,
+        },
+        HighlightCase {
+            line: "\tPOP 0 ,; SET $2,6",
+            spans: &[
+                (TokenKind::Keyword, "POP"),
+                (TokenKind::Comment, ",; SET $2,6"),
+            ],
+            defines_main: false,
+            assembles: true,
+        },
     ];
+
+    /// A program that holds `line`, the symbols the rows name and, unless
+    /// `defines_main`, an entry point.
+    fn program(line: &str, defines_main: bool) -> String {
+        let entry = if defines_main { "" } else { "Main\tSWYM\n" };
+        format!("Base\tIS\t3\na\tIS\t9\nb\tIS\t4\n\tLOC\t#100\n{entry}{line}\n\tTRAP\t0,:Halt,0\n")
+    }
+
+    fn object_code(source: &str) -> Option<Vec<(u64, u8)>> {
+        let control = crate::control::Control::new(source, "highlight.mms").ok()?;
+        Some(control.machine().loaded_extent().collect())
+    }
 
     /// Each row asserts its spans, in order, and its Assembles cell through
     /// `Control::new`, wrapping the line in a minimal program so it can
     /// assemble on its own.
     #[test]
-    fn highlight_table_matches_checksmix_0_3_13() {
+    fn highlight_table_matches_checksmix_1_0_0() {
         for case in HIGHLIGHT_CASES {
             let spans = classify(case.line);
             assert_disjoint_and_ordered(case.line, &spans);
@@ -949,17 +1497,55 @@ mod tests {
                 .collect();
             assert_eq!(actual, case.spans, "line: {:?}", case.line);
 
-            let prefix = if case.defines_main {
-                ""
-            } else {
-                "Main\tSWYM\n"
-            };
-            let source = format!("\tLOC\t#100\n{prefix}{}\n\tTRAP\t0,Halt,0\n", case.line);
-            let assembles = crate::control::Control::new(&source, "highlight.mms").is_ok();
+            let source = program(case.line, case.defines_main);
             assert_eq!(
-                assembles, case.assembles,
+                object_code(&source).is_some(),
+                case.assembles,
                 "assembles mismatch for line {:?}\nsource:\n{source}",
                 case.line
+            );
+        }
+    }
+
+    #[test]
+    fn the_assembler_ignores_what_a_row_shows_as_comment() {
+        const READ_AS_CODE: &str = "\tSET $1,a - b then";
+
+        let commented = HIGHLIGHT_CASES
+            .iter()
+            .filter(|case| case.assembles && case.line != READ_AS_CODE)
+            .filter_map(|case| {
+                let comment = classify(case.line)
+                    .into_iter()
+                    .find(|s| s.kind == TokenKind::Comment)?;
+                Some((case, &case.line[..comment.start]))
+            });
+
+        for (case, cut) in commented {
+            let whole = object_code(&program(case.line, case.defines_main));
+            let without = object_code(&program(cut, case.defines_main));
+            assert!(whole.is_some(), "line: {:?}", case.line);
+            assert_eq!(without, whole, "line: {:?} cut to {cut:?}", case.line);
+        }
+    }
+
+    #[test]
+    fn classify_returns_on_any_depth_of_nesting() {
+        const DEPTH: usize = 100_000;
+        let open = "(".repeat(DEPTH);
+        let close = ")".repeat(DEPTH);
+        let operands = [open.clone(), "-".repeat(DEPTH), format!("{open}1{close}")];
+
+        for operand in operands {
+            let line = format!("\tSET $1,{operand}");
+            let spans = classify(&line);
+            let actual: Vec<(TokenKind, &str)> = spans
+                .iter()
+                .map(|s| (s.kind, span_text(&line, s)))
+                .collect();
+            assert_eq!(
+                actual,
+                [(TokenKind::Keyword, "SET"), (TokenKind::Register, "$1")]
             );
         }
     }

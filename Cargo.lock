@@ -561,6 +561,7 @@ dependencies = [
  "js-sys",
  "log",
  "miniz_oxide",
+ "pest",
  "wasm-bindgen",
  "wasm-logger",
  "web-sys",

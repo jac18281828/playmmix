@@ -17,6 +17,7 @@ gloo-timers = "0.3"
 js-sys = "0.3"
 base64 = "0.23"
 miniz_oxide = "0.9"
+pest = "2.8"
 
 [profile.release]
 opt-level = 'z'
