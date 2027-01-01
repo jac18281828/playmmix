@@ -807,6 +807,16 @@ mod tests {
             "\tPREFIX Foo: note",
             "\tLDA\t6,X(1:3)",
             "\tPOP 0 ,; SET $2,6",
+            "\tSET $1,5%; SET $2,6",
+            "\tBYTE \"Hello wor",
+            "Text\tBYTE 1, \"abc",
+            "\tLDA $1, (Base + 8",
+            "\tSET $1, -($2 + 3",
+            "\tBYTE (\")\" + 1",
+            "\tSET $1,5 - (see below",
+            "\tBYTE 1 + \"see",
+            "\tTRAP \"x",
+            "\tPOP (a b)",
         ];
         for line in lines {
             assert_eq!(reconstruct(line), line, "line: {line:?}");
