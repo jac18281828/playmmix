@@ -424,7 +424,7 @@ impl Control {
     pub fn current_line(&self) -> Option<usize> {
         self.assembler
             .source_loc(self.marker_pc())
-            .filter(|loc| loc.file == self.filename)
+            .filter(|loc| *loc.file == *self.filename)
             .map(|loc| loc.line)
     }
 
@@ -1754,6 +1754,22 @@ mod tests {
             .map(|span| span.text.as_str())
             .collect();
         assert_eq!(stdout_text, "é");
+    }
+
+    const FPUTS_UNICODE_MMS: &str = "\tLOC\tData_Segment\n\tGREG\t@\nText\tBYTE\t\"é 🎉\",10,0\n\tLOC\t#100\nMain\tLDA\t$255,Text\n\tTRAP\t0,Fputs,StdOut\n\tTRAP\t0,Halt,0\n";
+
+    #[test]
+    fn fputs_prints_a_byte_string_of_any_script_as_written() {
+        let mut control = Control::new(FPUTS_UNICODE_MMS, "unicode.mms").expect("assembles");
+        assert_eq!(control.run_chunk(CHUNK_BUDGET), StepOutcome::Halted);
+
+        let stdout_text: String = control
+            .output()
+            .iter()
+            .filter(|span| span.stream == OutputStream::Stdout)
+            .map(|span| span.text.as_str())
+            .collect();
+        assert_eq!(stdout_text, "é 🎉\n");
     }
 
     #[test]
